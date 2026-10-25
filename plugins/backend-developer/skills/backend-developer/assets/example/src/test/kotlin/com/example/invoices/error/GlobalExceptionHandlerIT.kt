@@ -95,9 +95,14 @@ class GlobalExceptionHandlerIT : AbstractIntegrationTest() {
         val id = UUID.randomUUID()
 
         get("/api/v1/invoices/$id")
-            .expectProblem(404, "urn:problem:invoices:invoice-not-found")
+            .expectProblem(404, "urn:problem:invoices:not-found")
             .jsonPath("$.detail")
             .isEqualTo("Invoice $id was not found")
+            // The type says only "not-found"; the details map is what a client switches on.
+            .jsonPath("$.details.resource")
+            .isEqualTo("invoice")
+            .jsonPath("$.details.invoiceId")
+            .isEqualTo(id.toString())
     }
 
     @Test
@@ -118,7 +123,11 @@ class GlobalExceptionHandlerIT : AbstractIntegrationTest() {
         )
 
         postJson("/api/v1/invoices", """{"customerId":"$customerId","amountCents":2500}""")
-            .expectProblem(409, "urn:problem:invoices:duplicate-invoice")
+            .expectProblem(409, "urn:problem:invoices:conflict")
+            .jsonPath("$.details.reason")
+            .isEqualTo("pending-invoice-exists")
+            .jsonPath("$.details.amountCents")
+            .isEqualTo(2500)
     }
 
     @Test
@@ -139,7 +148,12 @@ class GlobalExceptionHandlerIT : AbstractIntegrationTest() {
             .uri("/api/v1/invoices/{id}/payment", paid.id)
             .header(HttpHeaders.AUTHORIZATION, bearer())
             .exchange()
-            .expectProblem(422, "urn:problem:invoices:invoice-not-payable")
+            .expectProblem(422, "urn:problem:invoices:unprocessable-entity")
+            // Two different rules answer 422 on this resource, so `reason` is the discriminator.
+            .jsonPath("$.details.reason")
+            .isEqualTo("not-payable")
+            .jsonPath("$.details.status")
+            .isEqualTo("PAID")
     }
 
     @Test
@@ -183,15 +197,16 @@ class GlobalExceptionHandlerIT : AbstractIntegrationTest() {
     }
 
     @Test
-    fun `400 - an unknown property is named rather than silently dropped`() {
+    fun `an unknown property is accepted, so a newer client is not broken by this service`() {
+        // The tolerant-reader choice, pinned: a field this version does not know must not turn
+        // into a 400, or a client and this service can no longer be released in either order.
+        // ViolationExtractor can still name an unknown property if a service opts into strictness
+        // (see JacksonConfig), which is asserted in ViolationExtractorTest.
         postJson(
             "/api/v1/invoices",
             """{"customerId":"$customerId","amountCents":2500,"discountPct":10}""",
-        ).expectProblem(400, "urn:problem:invoices:validation-failed")
-            .jsonPath("$.errors[0].field")
-            .isEqualTo("discountPct")
-            .jsonPath("$.errors[0].code")
-            .isEqualTo("Unknown")
+        ).expectStatus()
+            .isCreated()
     }
 
     @Test
@@ -237,7 +252,7 @@ class GlobalExceptionHandlerIT : AbstractIntegrationTest() {
     @Test
     fun `405 - the wrong method lists what is allowed`() {
         client
-            .delete()
+            .patch()
             .uri("/api/v1/invoices/{id}", UUID.randomUUID())
             .header(HttpHeaders.AUTHORIZATION, bearer())
             .exchange()
@@ -251,9 +266,27 @@ class GlobalExceptionHandlerIT : AbstractIntegrationTest() {
     }
 
     @Test
+    fun `5xx - a server error publishes no details map at all`() {
+        // SystemException carries a details map for the log; the response must not include it.
+        val pending = seedPending()
+        wireMock.stubFor(post(urlPathEqualTo("/charges")).willReturn(serverError()))
+
+        client
+            .post()
+            .uri("/api/v1/invoices/{id}/payment", pending.id)
+            .header(HttpHeaders.AUTHORIZATION, bearer())
+            .exchange()
+            .expectProblem(503, "urn:problem:invoices:upstream-unavailable")
+            .jsonPath("$.details")
+            .doesNotExist()
+    }
+
+    @Test
     fun `500 - an unmapped exception is a problem that leaks nothing`() {
         get("/api/v1/test-failures/unexpected")
             .expectProblem(500, "urn:problem:invoices:internal-error")
+            .jsonPath("$.details")
+            .doesNotExist()
             .jsonPath("$.detail")
             .isEqualTo(ProblemDetailFactory.SAFE_SERVER_DETAIL)
             .jsonPath("$.detail")

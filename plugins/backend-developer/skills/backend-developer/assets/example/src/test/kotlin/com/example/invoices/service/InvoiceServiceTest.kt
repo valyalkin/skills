@@ -1,7 +1,6 @@
 package com.example.invoices.service
 
 import com.example.invoices.error.DuplicateException
-import com.example.invoices.error.ErrorCode
 import com.example.invoices.error.NotFoundException
 import com.example.invoices.error.SystemException
 import com.example.invoices.error.UnprocessableEntityException
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.PageImpl
 import org.springframework.data.domain.PageRequest
+import org.springframework.http.HttpStatus
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -77,8 +77,8 @@ class InvoiceServiceTest {
         assertThatThrownBy { service.get(invoiceId) }
             .isInstanceOf(NotFoundException::class.java)
             .hasMessageContaining(invoiceId.toString())
-            .extracting { (it as NotFoundException).errorCode }
-            .isEqualTo(ErrorCode.INVOICE_NOT_FOUND)
+            .extracting { (it as NotFoundException).details }
+            .isEqualTo(mapOf("resource" to "invoice", "invoiceId" to invoiceId))
     }
 
     @Test
@@ -125,8 +125,14 @@ class InvoiceServiceTest {
 
         assertThatThrownBy { service.create(CreateInvoice(customerId, 2500)) }
             .isInstanceOf(DuplicateException::class.java)
-            .extracting { (it as DuplicateException).errorCode }
-            .isEqualTo(ErrorCode.DUPLICATE_INVOICE)
+            .extracting { (it as DuplicateException).details }
+            .isEqualTo(
+                mapOf(
+                    "reason" to "pending-invoice-exists",
+                    "customerId" to customerId,
+                    "amountCents" to 2500L,
+                ),
+            )
 
         verify(exactly = 0) { repository.save(any()) }
     }
@@ -141,6 +147,37 @@ class InvoiceServiceTest {
         assertThatThrownBy { service.create(CreateInvoice(customerId, 2500)) }
             .isInstanceOf(DuplicateException::class.java)
             .hasCauseInstanceOf(DataIntegrityViolationException::class.java)
+    }
+
+    @Test
+    fun `cancel deletes an unpaid invoice`() {
+        val entity = entity()
+        every { repository.findById(invoiceId) } returns Optional.of(entity)
+        every { repository.delete(entity) } returns Unit
+
+        service.cancel(invoiceId)
+
+        verify(exactly = 1) { repository.delete(entity) }
+    }
+
+    @Test
+    fun `cancel refuses a paid invoice and deletes nothing`() {
+        every { repository.findById(invoiceId) } returns Optional.of(entity(status = InvoiceStatus.PAID))
+
+        assertThatThrownBy { service.cancel(invoiceId) }
+            .isInstanceOf(UnprocessableEntityException::class.java)
+            .extracting { (it as UnprocessableEntityException).details }
+            .extracting { (it as Map<*, *>)["reason"] }
+            .isEqualTo("already-paid")
+
+        verify(exactly = 0) { repository.delete(any()) }
+    }
+
+    @Test
+    fun `cancel on a missing invoice is a 404`() {
+        every { repository.findById(invoiceId) } returns Optional.empty()
+
+        assertThatThrownBy { service.cancel(invoiceId) }.isInstanceOf(NotFoundException::class.java)
     }
 
     @Test
@@ -161,8 +198,8 @@ class InvoiceServiceTest {
 
         assertThatThrownBy { service.pay(invoiceId) }
             .isInstanceOf(UnprocessableEntityException::class.java)
-            .extracting { (it as UnprocessableEntityException).errorCode }
-            .isEqualTo(ErrorCode.INVOICE_NOT_PAYABLE)
+            .extracting { (it as UnprocessableEntityException).details }
+            .isEqualTo(mapOf("reason" to "not-payable", "invoiceId" to invoiceId, "status" to InvoiceStatus.PAID))
 
         verify(exactly = 0) { paymentGateway.charge(any(), any()) }
     }
@@ -171,12 +208,12 @@ class InvoiceServiceTest {
     fun `pay propagates a gateway failure as a SystemException and does not save`() {
         every { repository.findById(invoiceId) } returns Optional.of(entity())
         every { paymentGateway.charge(invoiceId, 2500) } throws
-            SystemException("gateway down", ErrorCode.UPSTREAM_UNAVAILABLE)
+            SystemException("gateway down", status = HttpStatus.SERVICE_UNAVAILABLE)
 
         assertThatThrownBy { service.pay(invoiceId) }
             .isInstanceOf(SystemException::class.java)
-            .extracting { (it as SystemException).errorCode }
-            .isEqualTo(ErrorCode.UPSTREAM_UNAVAILABLE)
+            .extracting { (it as SystemException).status }
+            .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE)
 
         verify(exactly = 0) { repository.save(any()) }
     }

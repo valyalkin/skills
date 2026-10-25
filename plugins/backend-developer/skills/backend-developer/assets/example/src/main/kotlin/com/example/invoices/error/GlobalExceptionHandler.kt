@@ -5,6 +5,7 @@ import jakarta.validation.ConstraintViolationException
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.OptimisticLockingFailureException
+import org.springframework.http.HttpStatus
 import org.springframework.http.ProblemDetail
 import org.springframework.http.converter.HttpMessageNotReadableException
 import org.springframework.security.access.AccessDeniedException
@@ -76,8 +77,8 @@ class GlobalExceptionHandler(
         exception: SystemException,
         request: HttpServletRequest,
     ): ProblemDetail {
-        logServerFailure(exception.errorCode, exception, request)
-        return problems.createServerError(exception.errorCode, request)
+        logServerFailure(exception.status, exception.details, exception, request)
+        return problems.serverError(exception.status, ProblemCodes.forStatus(exception.status), request)
     }
 
     // ------------------------------------------------------------------------ request validation
@@ -126,12 +127,13 @@ class GlobalExceptionHandler(
         )
         return if (found.isEmpty()) {
             problems.create(
-                ErrorCode.MALFORMED_REQUEST,
+                HttpStatus.BAD_REQUEST,
+                ProblemCodes.MALFORMED_REQUEST,
                 "The request body is not valid JSON.",
                 request,
             )
         } else {
-            problems.create(ErrorCode.VALIDATION_FAILED, detailFor(found), request, found)
+            validationProblem(found, request)
         }
     }
 
@@ -196,7 +198,8 @@ class GlobalExceptionHandler(
         request: HttpServletRequest,
     ): ProblemDetail =
         problems.create(
-            ErrorCode.ENDPOINT_NOT_FOUND,
+            HttpStatus.NOT_FOUND,
+            ProblemCodes.ENDPOINT_NOT_FOUND,
             "No endpoint ${request.method} ${request.requestURI}.",
             request,
         )
@@ -208,7 +211,8 @@ class GlobalExceptionHandler(
     ): ProblemDetail {
         val supported = exception.supportedMethods?.joinToString(", ").orEmpty()
         return problems.create(
-            ErrorCode.METHOD_NOT_ALLOWED,
+            HttpStatus.METHOD_NOT_ALLOWED,
+            ProblemCodes.METHOD_NOT_ALLOWED,
             "${exception.method} is not supported here. Supported: $supported.",
             request,
         )
@@ -220,7 +224,8 @@ class GlobalExceptionHandler(
         request: HttpServletRequest,
     ): ProblemDetail =
         problems.create(
-            ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+            HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+            ProblemCodes.UNSUPPORTED_MEDIA_TYPE,
             "Content-Type ${exception.contentType} is not supported. Use application/json.",
             request,
         )
@@ -231,7 +236,8 @@ class GlobalExceptionHandler(
         request: HttpServletRequest,
     ): ProblemDetail =
         problems.create(
-            ErrorCode.NOT_ACCEPTABLE,
+            HttpStatus.NOT_ACCEPTABLE,
+            ProblemCodes.NOT_ACCEPTABLE,
             "No acceptable representation; this endpoint produces application/json.",
             request,
         )
@@ -242,7 +248,8 @@ class GlobalExceptionHandler(
         request: HttpServletRequest,
     ): ProblemDetail =
         problems.create(
-            ErrorCode.PAYLOAD_TOO_LARGE,
+            HttpStatus.PAYLOAD_TOO_LARGE,
+            ProblemCodes.PAYLOAD_TOO_LARGE,
             "The request body exceeds the maximum accepted size.",
             request,
         )
@@ -261,15 +268,16 @@ class GlobalExceptionHandler(
     ): ProblemDetail {
         val authentication = SecurityContextHolder.getContext().authentication
         val anonymous = authentication == null || authentication is AnonymousAuthenticationToken
-        val code = if (anonymous) ErrorCode.UNAUTHENTICATED else ErrorCode.ACCESS_DENIED
+        val status = if (anonymous) HttpStatus.UNAUTHORIZED else HttpStatus.FORBIDDEN
+        val code = if (anonymous) ProblemCodes.UNAUTHENTICATED else ProblemCodes.ACCESS_DENIED
         log.warn(
             "{} on {} {} (traceId={})",
-            code.status.value(),
+            status.value(),
             request.method,
             request.requestURI,
             RequestId.of(request),
         )
-        return problems.create(code, code.title, request)
+        return problems.create(status, code, status.reasonPhrase, request)
     }
 
     // -------------------------------------------------------------------------------- the rest
@@ -289,7 +297,8 @@ class GlobalExceptionHandler(
             exception,
         )
         return problems.create(
-            ErrorCode.DUPLICATE_INVOICE,
+            HttpStatus.CONFLICT,
+            ProblemCodes.CONFLICT,
             "The request conflicts with the current state of the resource.",
             request,
         )
@@ -301,7 +310,8 @@ class GlobalExceptionHandler(
         request: HttpServletRequest,
     ): ProblemDetail =
         problems.create(
-            ErrorCode.CONCURRENT_MODIFICATION,
+            HttpStatus.CONFLICT,
+            ProblemCodes.CONCURRENT_MODIFICATION,
             "The resource was modified concurrently. Re-read it and retry.",
             request,
         )
@@ -312,8 +322,8 @@ class GlobalExceptionHandler(
         exception: Exception,
         request: HttpServletRequest,
     ): ProblemDetail {
-        logServerFailure(ErrorCode.INTERNAL_ERROR, exception, request)
-        return problems.createServerError(ErrorCode.INTERNAL_ERROR, request)
+        logServerFailure(HttpStatus.INTERNAL_SERVER_ERROR, emptyMap(), exception, request)
+        return problems.serverError(HttpStatus.INTERNAL_SERVER_ERROR, ProblemCodes.INTERNAL_ERROR, request)
     }
 
     // ---------------------------------------------------------------------------------- helpers
@@ -323,20 +333,16 @@ class GlobalExceptionHandler(
         request: HttpServletRequest,
     ): ProblemDetail {
         log.warn(
-            "{} {} on {} {} (traceId={}): {}",
-            exception.errorCode.status.value(),
-            exception.errorCode.name,
+            "{} {} on {} {} (traceId={}): {} {}",
+            exception.status.value(),
+            ProblemCodes.forStatus(exception.status),
             request.method,
             request.requestURI,
             RequestId.of(request),
             exception.message,
+            exception.details,
         )
-        return problems.create(
-            exception.errorCode,
-            exception.message,
-            request,
-            exception.violations,
-        )
+        return problems.from(exception, request)
     }
 
     private fun validationProblem(
@@ -350,7 +356,13 @@ class GlobalExceptionHandler(
             RequestId.of(request),
             found.joinToString { it.field },
         )
-        return problems.create(ErrorCode.VALIDATION_FAILED, detailFor(found), request, found)
+        return problems.create(
+            HttpStatus.BAD_REQUEST,
+            ProblemCodes.VALIDATION_FAILED,
+            detailFor(found),
+            request,
+            violations = found,
+        )
     }
 
     /** "2 fields are invalid: amount, customer.email" - the names, never the values. */
@@ -361,18 +373,24 @@ class GlobalExceptionHandler(
             else -> "${found.size} fields are invalid: ${found.joinToString { it.field }}"
         }
 
+    /**
+     * The 5xx log line is the only place the context survives: the response deliberately carries
+     * neither the message nor the details map.
+     */
     private fun logServerFailure(
-        errorCode: ErrorCode,
+        status: HttpStatus,
+        details: Map<String, Any>,
         exception: Throwable,
         request: HttpServletRequest,
     ) {
         log.error(
-            "{} {} on {} {} (traceId={})",
-            errorCode.status.value(),
-            errorCode.name,
+            "{} {} on {} {} (traceId={}) details={}",
+            status.value(),
+            ProblemCodes.forStatus(status),
             request.method,
             request.requestURI,
             RequestId.of(request),
+            details,
             exception,
         )
     }

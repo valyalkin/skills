@@ -3,89 +3,87 @@ package com.example.invoices.error
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.EnumSource
+import org.springframework.http.HttpStatus
+import java.util.UUID
 
 /**
- * The exception types police their own status, so a mismatch is a failure at the throw site rather
- * than a wrong status code discovered by a client.
+ * Each exception takes a message and an optional details map, and nothing else. The status is a
+ * property of the type, so a throw site cannot produce a mismatch - which is why the subclasses
+ * need no guards and only the base class checks anything.
  */
 class ExceptionHierarchyTest {
     @Test
-    fun `NotFoundException rejects an ErrorCode that is not a 404`() {
-        assertThatThrownBy { NotFoundException(ErrorCode.DUPLICATE_INVOICE, "wrong") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageContaining("needs a 404")
+    fun `each subclass pins its own status`() {
+        assertThat(NotFoundException("x").status).isEqualTo(HttpStatus.NOT_FOUND)
+        assertThat(DuplicateException("x").status).isEqualTo(HttpStatus.CONFLICT)
+        assertThat(UnprocessableEntityException("x").status).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY)
+        assertThat(SystemException("x").status).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR)
     }
 
     @Test
-    fun `DuplicateException rejects an ErrorCode that is not a 409`() {
-        assertThatThrownBy { DuplicateException(ErrorCode.INVOICE_NOT_FOUND, "wrong") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageContaining("needs a 409")
+    fun `details default to empty, so the simple case stays a one-liner`() {
+        assertThat(NotFoundException("x").details).isEmpty()
+        assertThat(SystemException("x").details).isEmpty()
     }
 
     @Test
-    fun `UnprocessableEntityException rejects an ErrorCode that is not a 422`() {
-        assertThatThrownBy { UnprocessableEntityException(ErrorCode.VALIDATION_FAILED, "wrong") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageContaining("needs a 422")
-    }
-
-    @Test
-    fun `BusinessException rejects a 5xx ErrorCode`() {
-        assertThatThrownBy { BusinessException(ErrorCode.INTERNAL_ERROR, "wrong") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageContaining("needs a 4xx")
-    }
-
-    @Test
-    fun `SystemException rejects a 4xx ErrorCode`() {
-        assertThatThrownBy { SystemException("wrong", ErrorCode.VALIDATION_FAILED) }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageContaining("needs a 5xx")
-    }
-
-    @Test
-    fun `the subclasses accept their own status and carry the code`() {
-        assertThat(NotFoundException(ErrorCode.INVOICE_NOT_FOUND, "x").errorCode)
-            .isEqualTo(ErrorCode.INVOICE_NOT_FOUND)
-        assertThat(DuplicateException(ErrorCode.DUPLICATE_INVOICE, "x").errorCode)
-            .isEqualTo(ErrorCode.DUPLICATE_INVOICE)
-        assertThat(UnprocessableEntityException(ErrorCode.INVOICE_NOT_PAYABLE, "x").errorCode)
-            .isEqualTo(ErrorCode.INVOICE_NOT_PAYABLE)
-        assertThat(SystemException("x").errorCode).isEqualTo(ErrorCode.INTERNAL_ERROR)
-    }
-
-    @Test
-    fun `violations ride along on the exception`() {
-        val violation = FieldViolation("#/amount", "amount", "Min", "must be greater than 0")
+    fun `details are carried through unchanged`() {
+        val id = UUID.randomUUID()
 
         val exception =
-            UnprocessableEntityException(
-                ErrorCode.INVOICE_NOT_PAYABLE,
-                "nope",
-                violations = listOf(violation),
-            )
+            NotFoundException("Invoice $id was not found", mapOf("resource" to "invoice", "invoiceId" to id))
 
-        assertThat(exception.violations).containsExactly(violation)
-    }
-
-    /**
-     * Every code must declare a type URN that is unique and namespaced, because clients branch on
-     * it. A copy-pasted URN would make two different errors indistinguishable.
-     */
-    @ParameterizedTest
-    @EnumSource(ErrorCode::class)
-    fun `every error code has a namespaced type and a title`(errorCode: ErrorCode) {
-        assertThat(errorCode.type.toString()).startsWith("urn:problem:invoices:")
-        assertThat(errorCode.title).isNotBlank()
+        assertThat(exception.details)
+            .containsEntry("resource", "invoice")
+            .containsEntry("invoiceId", id)
+            .hasSize(2)
     }
 
     @Test
-    fun `type URNs are unique across the catalogue`() {
-        val types = ErrorCode.entries.map { it.type }
+    fun `the message is the exception message, so a log line and a stack trace both read well`() {
+        assertThat(NotFoundException("Invoice 42 was not found").message)
+            .isEqualTo("Invoice 42 was not found")
+    }
 
-        assertThat(types).doesNotHaveDuplicates()
+    @Test
+    fun `the base class refuses a status that is not a client error`() {
+        assertThatThrownBy { BusinessException(HttpStatus.INTERNAL_SERVER_ERROR, "x") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+            .hasMessageContaining("client error")
+    }
+
+    @Test
+    fun `a system exception refuses a status that is not a server failure`() {
+        assertThatThrownBy { SystemException("x", status = HttpStatus.BAD_REQUEST) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+            .hasMessageContaining("server failure")
+    }
+
+    @Test
+    fun `a subclass is still a BusinessException, so one handler covers them all`() {
+        assertThat(NotFoundException("x")).isInstanceOf(BusinessException::class.java)
+        assertThat(DuplicateException("x")).isInstanceOf(BusinessException::class.java)
+        assertThat(UnprocessableEntityException("x")).isInstanceOf(BusinessException::class.java)
+    }
+
+    @Test
+    fun `the cause is preserved, so a lost race keeps its database exception`() {
+        val cause = IllegalStateException("constraint violated")
+
+        assertThat(DuplicateException("x", emptyMap(), cause).cause).isSameAs(cause)
+    }
+
+    @Test
+    fun `the type of a thrown error is derived from its status`() {
+        assertThat(ProblemCodes.forStatus(HttpStatus.NOT_FOUND)).isEqualTo("not-found")
+        assertThat(ProblemCodes.forStatus(HttpStatus.CONFLICT)).isEqualTo("conflict")
+        assertThat(ProblemCodes.forStatus(HttpStatus.UNPROCESSABLE_ENTITY)).isEqualTo("unprocessable-entity")
+        assertThat(ProblemCodes.forStatus(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo("upstream-unavailable")
+        // 413 has two constants; matching on the numeric code is what keeps this stable.
+        assertThat(ProblemCodes.forStatus(HttpStatus.PAYLOAD_TOO_LARGE)).isEqualTo("payload-too-large")
+        assertThat(ProblemCodes.forStatus(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo("payload-too-large")
+        // An unenumerated status still yields a sane category rather than nothing.
+        assertThat(ProblemCodes.forStatus(HttpStatus.I_AM_A_TEAPOT)).isEqualTo("bad-request")
+        assertThat(ProblemCodes.forStatus(HttpStatus.BAD_GATEWAY)).isEqualTo("internal-error")
     }
 }

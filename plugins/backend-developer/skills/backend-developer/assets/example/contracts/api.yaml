@@ -54,7 +54,7 @@ paths:
         required: true
       responses:
         "201":
-          description: The invoice was created
+          description: The invoice was created; Location names it
           content:
             application/json:
               schema:
@@ -66,7 +66,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProblemDetail"
         "409":
-          description: "A pending invoice already exists (type: urn:problem:invoices:duplicate-invoice)"
+          description: "A pending invoice already exists (type: urn:problem:invoices:conflict,\
+            \ details.reason: pending-invoice-exists)"
           content:
             application/problem+json:
               schema:
@@ -92,7 +93,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/InvoiceResponse"
         "422":
-          description: "The invoice is already paid (type: urn:problem:invoices:invoice-not-payable)"
+          description: "The invoice is already paid (type: urn:problem:invoices:unprocessable-entity,\
+            \ details.reason: not-payable)"
           content:
             application/problem+json:
               schema:
@@ -124,7 +126,29 @@ paths:
               schema:
                 $ref: "#/components/schemas/InvoiceResponse"
         "404":
-          description: "No invoice with that id (type: urn:problem:invoices:invoice-not-found)"
+          description: "No invoice with that id (type: urn:problem:invoices:not-found)"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    delete:
+      tags:
+      - Invoices
+      summary: Cancel an unpaid invoice
+      operationId: cancel
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "204":
+          description: The invoice was cancelled
+        "422":
+          description: "The invoice is already paid (type: urn:problem:invoices:unprocessable-entity,\
+            \ details.reason: already-paid)"
           content:
             application/problem+json:
               schema:

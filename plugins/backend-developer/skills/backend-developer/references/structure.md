@@ -37,7 +37,7 @@ src/main/kotlin/com/example/<service>/
     <Thing>Repository.kt      # JpaRepository
     <Thing>Mappings.kt        # entity <-> model
   error/
-    ErrorCode.kt              # the error catalogue: status + type URN + title
+    ProblemCodes.kt           # the type URNs, and status -> category derivation
     BusinessException.kt      # base (400) + NotFound (404) + Duplicate (409) + Unprocessable (422)
     SystemException.kt        # 5xx
     FieldViolation.kt         # one entry of the `errors` array
@@ -94,7 +94,7 @@ Hibernate-aware is in exactly one place. If a class outside `repository/` import
   sides are shorter and need no code generation.
 - No `manager/`, `helper/` or `impl/`. A service is a class; an interface with exactly one
   implementation is indirection with no reader.
-- No `ResponseEntity`, anywhere.
+- No `ResponseEntity`, except the one case where a response header is the contract (`api.md`).
 - No templates, static assets or view resolvers — the frontend is a separate service.
 
 ## Worked example: adding a "customers" feature
@@ -103,8 +103,10 @@ Hibernate-aware is in exactly one place. If a class outside `repository/` import
 2. `repository/CustomerEntity.kt` + `CustomerRepository.kt` + `CustomerMappings.kt`.
 3. `model/Customer.kt` — immutable.
 4. `service/CustomerService.kt` — `@Transactional(readOnly = true)` at class level, `@PreAuthorize`
-   per method, `NotFoundException(ErrorCode.CUSTOMER_NOT_FOUND, "Customer $id was not found")`.
-5. `error/ErrorCode.kt` — add `CUSTOMER_NOT_FOUND` with its own type URN.
+   per method, and
+   `throw NotFoundException("Customer $id was not found", mapOf("resource" to "customer", "customerId" to id))`.
+5. Nothing to edit in `error/` — an exception takes a message and a map, so a new feature adds no
+   shared code.
 6. `dto/CustomerResponse.kt` + `CustomerMappings.kt`.
 7. `controller/CustomerController.kt` — `@Tag`, `@Operation`, `@ApiResponse` per outcome.
 8. Tests: `CustomerServiceTest` (MockK), `CustomerControllerIT` (RestTestClient), and an entry in

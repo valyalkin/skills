@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.http.HttpMethod
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ProblemDetail
 import org.springframework.http.converter.HttpMessageNotReadableException
@@ -43,16 +44,20 @@ class GlobalExceptionHandlerTest {
 
     private fun ProblemDetail.errors(): List<*> = properties?.get("errors") as? List<*> ?: emptyList<Any>()
 
+    @Suppress("UNCHECKED_CAST")
+    private fun ProblemDetail.details(): Map<String, Any> =
+        properties?.get("details") as? Map<String, Any> ?: emptyMap()
+
     @Test
     fun `a not found becomes a 404 carrying the code's type and the thrown message`() {
         val problem =
             handler.handleNotFound(
-                NotFoundException(ErrorCode.INVOICE_NOT_FOUND, "Invoice 42 was not found"),
+                NotFoundException("Invoice 42 was not found", mapOf("invoiceId" to 42)),
                 request,
             )
 
         assertThat(problem.status).isEqualTo(404)
-        assertThat(problem.type).isEqualTo(ErrorCode.INVOICE_NOT_FOUND.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:not-found")
         assertThat(problem.detail).isEqualTo("Invoice 42 was not found")
     }
 
@@ -60,44 +65,74 @@ class GlobalExceptionHandlerTest {
     fun `a duplicate becomes a 409 and an unprocessable entity a 422`() {
         assertThat(
             handler
-                .handleDuplicate(DuplicateException(ErrorCode.DUPLICATE_INVOICE, "exists"), request)
+                .handleDuplicate(DuplicateException("exists"), request)
                 .status,
         ).isEqualTo(409)
 
         assertThat(
             handler
                 .handleUnprocessable(
-                    UnprocessableEntityException(ErrorCode.INVOICE_NOT_PAYABLE, "already paid"),
+                    UnprocessableEntityException("already paid"),
                     request,
                 ).status,
         ).isEqualTo(422)
     }
 
     @Test
-    fun `the base business case is a 400 and forwards its violations`() {
-        val violation = FieldViolation("#/amount", "amount", "Min", "must be greater than 0")
-
+    fun `the base business case is a 400 and publishes its details`() {
         val problem =
             handler.handleBusiness(
-                BusinessException(ErrorCode.VALIDATION_FAILED, "bad", listOf(violation)),
+                BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "bad",
+                    mapOf("reason" to "unsupported-currency", "currency" to "XAU"),
+                ),
                 request,
             )
 
         assertThat(problem.status).isEqualTo(400)
-        assertThat(problem.errors()).containsExactly(violation)
+        assertThat(problem.details())
+            .containsEntry("reason", "unsupported-currency")
+            .containsEntry("currency", "XAU")
+    }
+
+    @Test
+    fun `a 4xx publishes its details map, because it describes the caller's own request`() {
+        val problem =
+            handler.handleNotFound(
+                NotFoundException("Invoice 42 was not found", mapOf("resource" to "invoice", "invoiceId" to 42)),
+                request,
+            )
+
+        assertThat(problem.details())
+            .containsEntry("resource", "invoice")
+            .containsEntry("invoiceId", 42)
+    }
+
+    @Test
+    fun `an empty details map adds nothing to the response`() {
+        val problem = handler.handleNotFound(NotFoundException("gone"), request)
+
+        assertThat(problem.properties).doesNotContainKey("details")
     }
 
     @Test
     fun `a system exception reports its status but never its message`() {
         val problem =
             handler.handleSystem(
-                SystemException("connection refused to payments-db:5432", ErrorCode.UPSTREAM_UNAVAILABLE),
+                SystemException(
+                    "connection refused to payments-db:5432",
+                    details = mapOf("host" to "payments-db", "port" to 5432),
+                    status = HttpStatus.SERVICE_UNAVAILABLE,
+                ),
                 request,
             )
 
         assertThat(problem.status).isEqualTo(503)
         assertThat(problem.detail).isEqualTo(ProblemDetailFactory.SAFE_SERVER_DETAIL)
         assertThat(problem.detail).doesNotContain("payments-db", "5432")
+        // The asymmetry that matters: a 5xx's details are logged, never published.
+        assertThat(problem.properties).doesNotContainKey("details")
     }
 
     @Test
@@ -145,7 +180,7 @@ class GlobalExceptionHandlerTest {
         val problem = handler.handleUnreadableBody(exception, request)
 
         assertThat(problem.status).isEqualTo(400)
-        assertThat(problem.type).isEqualTo(ErrorCode.MALFORMED_REQUEST.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:malformed-request")
         assertThat(problem.detail).isEqualTo("The request body is not valid JSON.")
         assertThat(problem.detail).doesNotContain("Source", "line: 1")
     }
@@ -168,7 +203,7 @@ class GlobalExceptionHandlerTest {
             handler.handleOptimisticLocking(OptimisticLockingFailureException("row changed"), request)
 
         assertThat(problem.status).isEqualTo(409)
-        assertThat(problem.type).isEqualTo(ErrorCode.CONCURRENT_MODIFICATION.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:concurrent-modification")
         assertThat(problem.detail).contains("retry")
     }
 
@@ -197,7 +232,7 @@ class GlobalExceptionHandlerTest {
             )
 
         assertThat(problem.status).isEqualTo(404)
-        assertThat(problem.type).isEqualTo(ErrorCode.ENDPOINT_NOT_FOUND.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:endpoint-not-found")
         assertThat(problem.detail).contains("GET", "/api/v1/nope")
     }
 
@@ -266,6 +301,6 @@ class GlobalExceptionHandlerTest {
         val problem = handler.handleUploadTooLarge(MaxUploadSizeExceededException(1024), request)
 
         assertThat(problem.status).isEqualTo(413)
-        assertThat(problem.type).isEqualTo(ErrorCode.PAYLOAD_TOO_LARGE.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:payload-too-large")
     }
 }

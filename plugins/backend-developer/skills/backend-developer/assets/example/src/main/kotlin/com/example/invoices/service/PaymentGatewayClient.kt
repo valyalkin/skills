@@ -1,7 +1,7 @@
 package com.example.invoices.service
 
-import com.example.invoices.error.ErrorCode
 import com.example.invoices.error.SystemException
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.web.client.RestClient
 import org.springframework.web.client.RestClientException
@@ -32,7 +32,9 @@ class PaymentGatewayClient(
             } catch (exception: RestClientException) {
                 throw SystemException(
                     message = "Payment gateway call failed for invoice $invoiceId",
-                    errorCode = ErrorCode.UPSTREAM_UNAVAILABLE,
+                    // Logged, never returned: a 5xx does not describe this service's internals.
+                    details = mapOf("invoiceId" to invoiceId, "amountCents" to amountCents),
+                    status = HttpStatus.SERVICE_UNAVAILABLE,
                     cause = exception,
                 )
             }
@@ -40,7 +42,8 @@ class PaymentGatewayClient(
         return response?.chargeId
             ?: throw SystemException(
                 message = "Payment gateway returned no charge id for invoice $invoiceId",
-                errorCode = ErrorCode.UPSTREAM_UNAVAILABLE,
+                details = mapOf("invoiceId" to invoiceId),
+                status = HttpStatus.SERVICE_UNAVAILABLE,
             )
     }
 

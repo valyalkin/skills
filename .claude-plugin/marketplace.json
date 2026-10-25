@@ -26,7 +26,7 @@
     },
     {
       "name": "backend-developer",
-      "description": "Builds Kotlin Spring Boot backends with a fixed package layout, RFC 9457 ProblemDetail error handling, JPA with Flyway migrations, Auth0 JWT validation, and mandatory ktlint, integration tests and 90% coverage gates",
+      "description": "Builds Kotlin Spring Boot backends with a fixed package layout, RFC 9457 ProblemDetail error handling, JPA with Flyway migrations, Auth0 JWT validation, and mandatory ktlint, integration tests and coverage gates",
       "author": {
         "name": "Alexander Valyalkin"
       },

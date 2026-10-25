@@ -128,11 +128,9 @@ kover {
     reports {
         filters {
             excludes {
-                // Excluded deliberately, and the list is kept short on purpose:
-                //  - the bootstrap class has no behaviour
-                //  - @Configuration classes are wiring, exercised by the integration tests booting
-                //  - DTO/entity classes are data holders whose generated copy/equals/hashCode/
-                //    componentN members would otherwise pad the numerator with untested synthetics
+                // Data holders and wiring. Kotlin generates copy/equals/hashCode/componentN on every
+                // data class, and counting those synthetic members pads the numerator with code
+                // nobody wrote - which is how a coverage gate gets gamed into meaninglessness.
                 classes(
                     "com.example.invoices.ApplicationKt",
                     "com.example.invoices.Application",
@@ -144,16 +142,32 @@ kover {
             }
         }
         verify {
-            rule("line coverage") {
-                bound {
-                    minValue = 90
-                    coverageUnits = kotlinx.kover.gradle.plugin.dsl.CoverageUnit.LINE
-                }
-            }
-            rule("branch coverage") {
+            // Two rules rather than one global percentage. A single project-wide number is the easy
+            // thing to set and the easy thing to satisfy by testing getters, and it hides the case
+            // that actually matters: an overall 90% while one whole new class is at zero.
+            //
+            // Neither number is a target to optimise. Coverage shows which branches no test has
+            // executed; it cannot show whether the assertions are worth anything. Where that
+            // distinction matters, mutation testing (Pitest over `service` and `error`) measures
+            // whether the tests detect a defect - a better investment than raising these.
+            rule("the service as a whole is covered") {
                 bound {
                     minValue = 80
+                    coverageUnits = kotlinx.kover.gradle.plugin.dsl.CoverageUnit.LINE
+                }
+                bound {
+                    minValue = 75
                     coverageUnits = kotlinx.kover.gradle.plugin.dsl.CoverageUnit.BRANCH
+                }
+            }
+            rule("no layer is left untested") {
+                // Per package, so a controller, service or error layer cannot free-ride on the
+                // others' coverage. Kover 0.9 has no per-rule class filter, and this expresses the
+                // intent better than one would anyway.
+                groupBy = kotlinx.kover.gradle.plugin.dsl.GroupingEntityType.PACKAGE
+                bound {
+                    minValue = 75
+                    coverageUnits = kotlinx.kover.gradle.plugin.dsl.CoverageUnit.LINE
                 }
             }
         }

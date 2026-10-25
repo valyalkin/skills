@@ -7,35 +7,74 @@ URN and a `traceId`, and names what was wrong. Working code: `../assets/example/
 
 ```kotlin
 open class BusinessException(          // 400, the caller can fix it
-    val errorCode: ErrorCode,
+    val status: HttpStatus,
     override val message: String,
-    val violations: List<FieldViolation> = emptyList(),
+    val details: Map<String, Any> = emptyMap(),
     cause: Throwable? = null,
 ) : RuntimeException(message, cause) {
-    init { require(errorCode.status.is4xxClientError) { "..." } }
+    init { require(status.is4xxClientError) { "..." } }
 }
 
-class NotFoundException(...)             : BusinessException  // init: require status == 404
-class DuplicateException(...)            : BusinessException  // init: require status == 409
-class UnprocessableEntityException(...)  : BusinessException  // init: require status == 422
-class SystemException(...)               : RuntimeException   // init: require status is5xx
+class NotFoundException(message, details)             : BusinessException  // 404
+class DuplicateException(message, details)            : BusinessException  // 409
+class UnprocessableEntityException(message, details)  : BusinessException  // 422
+class SystemException(message, details, status)       : RuntimeException   // init: require is5xx
 ```
 
-The `init` guards are the point: a subclass constructed with an `ErrorCode` whose status does not
-match fails immediately, at the throw site, instead of returning a plausible-looking wrong status.
-
-`ErrorCode` is the catalogue — status, `type` URN, title:
+**A message and an optional map. That is the whole signature.** The status is a property of the
+subclass, so a throw site cannot produce a mismatch — and no subclass needs a guard of its own.
+Only the base class takes a status, and it checks that status is a 4xx.
 
 ```kotlin
-enum class ErrorCode(val status: HttpStatus, val type: URI, val title: String) {
-    INVOICE_NOT_FOUND(HttpStatus.NOT_FOUND, URI.create("urn:problem:invoices:invoice-not-found"), "Invoice not found"),
-    ...
-}
+throw NotFoundException(
+    "Invoice $id was not found",
+    mapOf("resource" to "invoice", "invoiceId" to id),
+)
 ```
 
-The URN is API surface: clients branch on it, it appears in each `@ApiResponse`, and it lands in
-`contracts/api.yaml`. Renaming one is a breaking change. A test asserts every code is namespaced
-and that no two share a URN.
+→ `detail: "Invoice 42 was not found"`, `details: {"resource":"invoice","invoiceId":"42"}`,
+`type: urn:problem:invoices:not-found`, `title: "Not Found"`, status 404.
+
+`title` defaults to the status reason phrase, which is what RFC 9457 wants: `title` describes the
+problem *type*, `detail` the specific occurrence.
+
+### `type` is a category, and `details` carries the specifics
+
+Since an exception has no code of its own, `ProblemCodes.forStatus` derives the `type` from the
+status — `not-found`, `conflict`, `unprocessable-entity`. That is a real trade-off against a
+per-rule URN, and it has one consequence worth designing around: **two different 404s are
+indistinguishable by `type`**. Anything a client must switch on goes in the map, by convention
+under `reason`:
+
+```kotlin
+throw UnprocessableEntityException(
+    "Invoice $id is already paid and cannot be cancelled",
+    mapOf("reason" to "already-paid", "invoiceId" to id, "status" to entity.status),
+)
+```
+
+Do that whenever more than one rule can answer with the same status; otherwise a client is left
+pattern-matching on English. Framework failures that share a status but deserve separating — a
+validation failure against an unparseable body, both 400 — pass their code explicitly from
+`ProblemCodes`.
+
+### What may go in the map
+
+Neither rule is compiler-enforced, and both matter:
+
+- **Scalars only** — strings, numbers, booleans, enums, UUIDs, instants, or lists of those. Never
+  an entity, a DTO, or anything holding a lazy association: the map is serialised on the error
+  path, so a JPA proxy in it means a second failure at the worst possible moment.
+- **Nothing secret, and nothing the caller did not already send.** Assume the response is logged by
+  something the caller does not control. This is the same reasoning that keeps `rejectedValue` out
+  of `errors`.
+
+### 5xx is the exception
+
+`SystemException`'s message *and* map are logged, never returned — the response carries the fixed
+safe detail and no `details` object at all. A 4xx describes the caller's own request back to them;
+a 5xx describes this service's internals. An integration test asserts `$.details` does not exist on
+a 503.
 
 **Only `service/` throws these.** Controllers never catch. Repositories know nothing about HTTP.
 
@@ -50,7 +89,7 @@ fun handleNotFound(exception: NotFoundException, request: HttpServletRequest): P
 ```
 
 Spring applies the `ProblemDetail`'s own `status` to the response, so no `ResponseEntity` is
-needed — the advice follows the same rule as the controllers. There is one handler per custom
+needed here — an error never justifies one. There is one handler per custom
 type (`NotFoundException`, `DuplicateException`, `UnprocessableEntityException`,
 `BusinessException`, `SystemException`); Spring picks the most specific, and the `BusinessException`
 handler automatically covers any subclass added later.
@@ -85,6 +124,9 @@ Each of these otherwise answers in Spring's own shape, which is *not* this servi
 | `AccessDeniedException` | 401/403 | 401 if anonymous, 403 if authenticated |
 | `Exception` | 500 | Nothing but the traceId |
 
+Protocol-level codes live in `error/ProblemCodes.kt`, shared because the handler, the error
+controller and the security entry points must all name the same conditions.
+
 ## Naming the field: the part that gets skipped
 
 `ViolationExtractor` turns each framework failure into `FieldViolation(pointer, field, code, message)`:
@@ -109,9 +151,15 @@ Specific cases, all asserted in `GlobalExceptionHandlerIT`:
 | `{not json` | 400 `malformed-request`, parser message withheld |
 | `/invoices/not-a-uuid` | `field: id, code: TypeMismatch` |
 
-Jackson's defaults fight two of these, so `JacksonConfig` sets them explicitly:
-`FAIL_ON_UNKNOWN_PROPERTIES` is **off by default in Jackson 3** — without enabling it a misspelled
-field is silently dropped, and the client ships a bug that looks like a server bug.
+**Unknown properties are accepted, not rejected.** Jackson 3 ignores them by default and
+`JacksonConfig` keeps it that way: a request carrying a field this version does not know is a
+client that was deployed first, not a bad request. Rejecting it means the two services can only be
+released in one order. The cost is that a misspelled *optional* field is silently dropped, which is
+the client's contract tests' job to catch, not a 400 from here.
+
+`ViolationExtractor` still knows how to name an unknown property, so a service that genuinely owns
+both ends can switch `FAIL_ON_UNKNOWN_PROPERTIES` on and get a field-level error for free. An
+integration test pins the tolerant behaviour so the choice is explicit rather than inherited.
 
 ## Nothing escapes: the two paths the advice cannot see
 
@@ -143,8 +191,8 @@ details that bite:
 ## Keeping the guarantee
 
 `GlobalExceptionHandlerIT` drives one real request per error shape — 404 (resource and path), 409,
-422, bean validation, missing field, wrong type, unknown property, malformed JSON, bad path
-variable, missing param, missing header, 405, 415, 500, 503 — and asserts for each: the status, the
+422, bean validation, missing field, wrong type, malformed JSON, bad path variable, missing param,
+missing header, 405, 415, 500, 503 — and asserts for each: the status, the
 `type`, a non-`unknown` `traceId`, the `X-Request-Id` header, `application/problem+json`, the exact
 pointers and codes, and the **absence** of parser text, SQL, class names and rejected values.
 `GlobalExceptionHandlerTest` covers the handlers that are awkward to provoke over HTTP (optimistic

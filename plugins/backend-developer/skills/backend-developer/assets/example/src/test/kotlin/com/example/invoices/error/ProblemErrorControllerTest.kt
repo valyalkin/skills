@@ -52,7 +52,7 @@ class ProblemErrorControllerTest {
         val problem = controller.handleError(dispatch(500))
 
         assertThat(problem.status).isEqualTo(500)
-        assertThat(problem.type).isEqualTo(ErrorCode.INTERNAL_ERROR.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:internal-error")
         assertThat(problem.detail).isEqualTo(ProblemDetailFactory.SAFE_SERVER_DETAIL)
     }
 
@@ -69,7 +69,7 @@ class ProblemErrorControllerTest {
         val problem = controller.handleError(dispatch(599))
 
         assertThat(problem.status).isEqualTo(599)
-        assertThat(problem.type).isEqualTo(ErrorCode.INTERNAL_ERROR.type)
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:internal-error")
         assertThat(problem.detail).isEqualTo(ProblemDetailFactory.SAFE_SERVER_DETAIL)
     }
 

@@ -94,12 +94,12 @@ the check. The database decides, and the loser must get the same answer as if it
 
 ```kotlin
 if (invoices.existsByCustomerIdAndAmountCentsAndStatus(...)) {
-    throw DuplicateException(ErrorCode.DUPLICATE_INVOICE, "...")
+    throw DuplicateException("...", mapOf("reason" to "pending-invoice-exists"))
 }
 return try {
     invoices.save(entity).toModel()
 } catch (exception: DataIntegrityViolationException) {
-    throw DuplicateException(ErrorCode.DUPLICATE_INVOICE, "...", exception)
+    throw DuplicateException("...", mapOf("reason" to "pending-invoice-exists"), exception)
 }
 ```
 

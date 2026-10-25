@@ -1,9 +1,10 @@
 # Reference implementation
 
 A complete, working slice of the architecture this skill describes. Everything here was run:
-`./gradlew check` — ktlint, detekt, **124 tests** (unit + integration) and Kover's 90% line / 80%
-branch gates — passes, `./gradlew build` produces a bootable jar, and the service was started
-locally against Docker Compose and exercised over HTTP.
+`./gradlew check` — ktlint, detekt, **121 tests** (unit + integration) and Kover's coverage gates —
+passes, `./gradlew build` produces a bootable jar, and the service was started locally against
+Docker Compose and exercised over HTTP. Coverage lands at 96.7% line / 80.5% branch, no package
+below 95%.
 
 Copy from it rather than reassembling the patterns from prose. The domain (invoices, customers) is
 the same one the `frontend-developer` skill's example uses, so the two compose into one working
@@ -25,8 +26,8 @@ Requires Docker for both. Replace `com.example.invoices` with your package and k
 | `gradle/libs.versions.toml` | Every version in one place; nothing the BOM manages |
 | `detekt.yml`, `.editorconfig` | Deltas only, each with the reason; ktlint owns formatting |
 | `compose.yaml` | Project-scoped name, **no fixed host port**, Postgres 18's mount path |
-| `error/ErrorCode.kt` | The error catalogue: status + stable `type` URN + title |
-| `error/BusinessException.kt` | The 400 base and the 404/409/422 subclasses, each policing its own status in `init` |
+| `error/ProblemCodes.kt` | The `type` URNs, and the status → category derivation |
+| `error/BusinessException.kt` | The 400 base and the 404/409/422 subclasses — a message and a details map, status fixed per type |
 | `error/SystemException.kt` | 5xx, whose message is for the log and never the response |
 | `error/FieldViolation.kt` | One `errors` entry: pointer, field, machine code, message — and no rejected value |
 | `error/ViolationExtractor.kt` | Every framework validation failure → a named field |
@@ -42,11 +43,11 @@ Requires Docker for both. Replace `com.example.invoices` with your package and k
 | `repository/InvoiceEntity.kt` | `class` not `data class`, `var` fields, explicit columns, `@Version` |
 | `repository/InvoiceMappings.kt` | entity ↔ model as extension functions |
 | `model/Invoice.kt` | The immutable, annotation-free domain type |
-| `service/InvoiceService.kt` | Rules, transaction boundaries, `@PreAuthorize`, the lost-race 409 |
+| `service/InvoiceService.kt` | Rules, transaction boundaries, `@PreAuthorize`, the lost-race 409, `reason` keys in the details map |
 | `service/PaymentGatewayClient.kt` | Every upstream failure becomes a `SystemException` |
 | `dto/CreateInvoiceRequest.kt` | Non-nullable types + `@field:` constraints + `@Schema` |
 | `dto/PageResponse.kt` | The service's own page envelope instead of Spring Data's `Page` |
-| `controller/InvoiceController.kt` | Returns objects, `@ResponseStatus`, an `@ApiResponse` per outcome including errors |
+| `controller/InvoiceController.kt` | Returns objects, `@ResponseStatus` for the 204, the single justified `ResponseEntity` for the 201's `Location`, an `@ApiResponse` per outcome including errors |
 | `db/migration/V1`, `V2` | Additive, backwards-compatible migrations; a partial unique index as a business rule |
 | `support/AbstractIntegrationTest.kt` | One shared Postgres + WireMock, `@ServiceConnection`, `RestTestClient` |
 | `support/JwtTestTokens.kt` | Real signed JWTs with a WireMock-served JWKS — no mocked decoder |
@@ -71,7 +72,8 @@ it. `spring-boot-docker-compose` then resolves with an empty version — and onl
 compile and test stay green and it is easy to commit broken.
 
 **Returning a plain `ProblemDetail` sets the response status.** Spring reads the `status` field, so
-the advice needs no `ResponseEntity` and the whole codebase can keep that type out.
+the advice needs no `ResponseEntity` — an error never justifies one. A 201's `Location` does, which
+is why `create` is the one method that returns it.
 
 **The request-id filter must be ordered ahead of Spring Security's chain** (-110 against its -100).
 A filter at the same order or later never runs for a rejected request, so every 401 and 403 comes
@@ -94,15 +96,17 @@ message converters, and a servlet response defaults to ISO-8859-1 — the one er
 otherwise answer in a different charset from every other.
 
 **Jackson 3 changed four things that this error contract depends on:** the package is
-`tools.jackson.*`; `FAIL_ON_UNKNOWN_PROPERTIES` is off by default; date features live in
-`DateTimeFeature`; and `ValueInstantiationException` extends `DatabindException` *directly*, not
-`MismatchedInputException` — so without its own branch a required field rejected by Kotlin's null
-check is reported as a generic parse failure with no field name.
+`tools.jackson.*`; `FAIL_ON_UNKNOWN_PROPERTIES` is off by default (kept off here — a tolerant
+reader is what lets a client and this service be released in either order, and the behaviour is
+pinned by a test either way); date features live in `DateTimeFeature`; and
+`ValueInstantiationException` extends `DatabindException` *directly*, not `MismatchedInputException`
+— so without its own branch a required field rejected by Kotlin's null check is reported as a
+generic parse failure with no field name.
 
 **Status codes have aliases.** `HttpStatus.resolve(413)` returns `CONTENT_TOO_LARGE`, not
 `PAYLOAD_TOO_LARGE`, and an identity comparison against the wrong constant silently falls through.
 `ProblemErrorController` matches on the numeric code and reports the status the container chose
-rather than substituting the `ErrorCode`'s own.
+rather than substituting a code's own.
 
 **The component scan covers the test classpath.** A `@RestController` in test sources under the
 application's package is registered twice — once by the scan, once by the `@Bean` — and every

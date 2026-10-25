@@ -1,11 +1,12 @@
 package com.example.invoices.config
 
-import com.example.invoices.error.ErrorCode
+import com.example.invoices.error.ProblemCodes
 import com.example.invoices.error.ProblemDetailFactory
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.security.config.Customizer
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
@@ -64,10 +65,10 @@ class SecurityConfig(
                 // with no token at all gets a proper problem response: the same status, two
                 // different shapes.
                 oauth2.authenticationEntryPoint { request, response, _ ->
-                    writeProblem(request, response, ErrorCode.UNAUTHENTICATED)
+                    writeProblem(request, response, HttpStatus.UNAUTHORIZED, ProblemCodes.UNAUTHENTICATED)
                 }
                 oauth2.accessDeniedHandler { request, response, _ ->
-                    writeProblem(request, response, ErrorCode.ACCESS_DENIED)
+                    writeProblem(request, response, HttpStatus.FORBIDDEN, ProblemCodes.ACCESS_DENIED)
                 }
             }
             // Stateless: the caller presents a token on every request and this service keeps no
@@ -77,9 +78,9 @@ class SecurityConfig(
             .exceptionHandling { handling ->
                 handling
                     .authenticationEntryPoint { request, response, _ ->
-                        writeProblem(request, response, ErrorCode.UNAUTHENTICATED)
+                        writeProblem(request, response, HttpStatus.UNAUTHORIZED, ProblemCodes.UNAUTHENTICATED)
                     }.accessDeniedHandler { request, response, _ ->
-                        writeProblem(request, response, ErrorCode.ACCESS_DENIED)
+                        writeProblem(request, response, HttpStatus.FORBIDDEN, ProblemCodes.ACCESS_DENIED)
                     }
             }
         return http.build()
@@ -112,10 +113,11 @@ class SecurityConfig(
     private fun writeProblem(
         request: HttpServletRequest,
         response: HttpServletResponse,
-        errorCode: ErrorCode,
+        status: HttpStatus,
+        code: String,
     ) {
-        val problem = problems.create(errorCode, errorCode.title, request)
-        response.status = errorCode.status.value()
+        val problem = problems.create(status, code, status.reasonPhrase, request)
+        response.status = status.value()
         response.contentType = MediaType.APPLICATION_PROBLEM_JSON_VALUE
         // Explicit, and before the writer is taken: a servlet response defaults to ISO-8859-1, so
         // without this the one error path that does not go through Spring's message converters

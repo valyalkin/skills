@@ -19,17 +19,25 @@ class ProblemDetailFactoryTest {
     }
 
     @Test
+    fun `the type is always namespaced under this service's prefix`() {
+        val problem = factory.create(HttpStatus.CONFLICT, "conflict", "x", request())
+
+        assertThat(problem.type.toString())
+            .startsWith(ProblemDetailFactory.TYPE_PREFIX)
+            .isEqualTo("urn:problem:invoices:conflict")
+    }
+
+    @Test
     fun `a problem carries the registered members plus traceId`() {
         val problem =
-            factory.create(
-                ErrorCode.INVOICE_NOT_FOUND,
-                "Invoice 42 was not found",
+            factory.from(
+                NotFoundException("Invoice 42 was not found"),
                 request(attributeId = "trace-1"),
             )
 
         assertThat(problem.status).isEqualTo(HttpStatus.NOT_FOUND.value())
-        assertThat(problem.type).isEqualTo(ErrorCode.INVOICE_NOT_FOUND.type)
-        assertThat(problem.title).isEqualTo("Invoice not found")
+        assertThat(problem.type.toString()).isEqualTo("urn:problem:invoices:not-found")
+        assertThat(problem.title).isEqualTo("Not Found")
         assertThat(problem.detail).isEqualTo("Invoice 42 was not found")
         assertThat(problem.instance.toString()).isEqualTo("/api/v1/invoices/42")
         assertThat(problem.properties).containsEntry("traceId", "trace-1")
@@ -38,7 +46,7 @@ class ProblemDetailFactoryTest {
 
     @Test
     fun `errors is omitted when there is nothing to report`() {
-        val problem = factory.create(ErrorCode.INVOICE_NOT_FOUND, "nope", request())
+        val problem = factory.create(HttpStatus.NOT_FOUND, "not-found", "nope", request())
 
         assertThat(problem.properties).doesNotContainKey("errors")
     }
@@ -49,10 +57,11 @@ class ProblemDetailFactoryTest {
 
         val problem =
             factory.create(
-                ErrorCode.VALIDATION_FAILED,
+                HttpStatus.BAD_REQUEST,
+                "validation-failed",
                 "1 field is invalid: amount",
                 request(),
-                listOf(violation),
+                violations = listOf(violation),
             )
 
         assertThat(problem.properties?.get("errors")).isEqualTo(listOf(violation))
@@ -60,10 +69,13 @@ class ProblemDetailFactoryTest {
 
     @Test
     fun `the traceId falls back to the inbound header, then to unknown`() {
-        assertThat(factory.create(ErrorCode.INTERNAL_ERROR, "x", request(headerId = "from-header")).properties)
-            .containsEntry("traceId", "from-header")
+        assertThat(
+            factory
+                .create(HttpStatus.INTERNAL_SERVER_ERROR, "internal-error", "x", request(headerId = "from-header"))
+                .properties,
+        ).containsEntry("traceId", "from-header")
 
-        assertThat(factory.create(ErrorCode.INTERNAL_ERROR, "x", request()).properties)
+        assertThat(factory.create(HttpStatus.INTERNAL_SERVER_ERROR, "internal-error", "x", request()).properties)
             .containsEntry("traceId", "unknown")
     }
 
@@ -71,7 +83,8 @@ class ProblemDetailFactoryTest {
     fun `the filter-supplied id wins over the inbound header`() {
         val problem =
             factory.create(
-                ErrorCode.INTERNAL_ERROR,
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "internal-error",
                 "x",
                 request(attributeId = "generated", headerId = "inbound"),
             )
@@ -80,8 +93,21 @@ class ProblemDetailFactoryTest {
     }
 
     @Test
+    fun `a thrown 4xx carries its details map onto the response`() {
+        val problem =
+            factory.from(
+                DuplicateException("exists", mapOf("reason" to "pending-invoice-exists", "amountCents" to 2500)),
+                request(),
+            )
+
+        assertThat(problem.status).isEqualTo(409)
+        assertThat(problem.properties?.get("details"))
+            .isEqualTo(mapOf("reason" to "pending-invoice-exists", "amountCents" to 2500))
+    }
+
+    @Test
     fun `a server error never describes the cause`() {
-        val problem = factory.createServerError(ErrorCode.INTERNAL_ERROR, request())
+        val problem = factory.serverError(HttpStatus.INTERNAL_SERVER_ERROR, "internal-error", request())
 
         assertThat(problem.detail).isEqualTo(ProblemDetailFactory.SAFE_SERVER_DETAIL)
         assertThat(problem.detail).doesNotContain("Exception", "SQL", "com.example")

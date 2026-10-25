@@ -21,9 +21,11 @@ generates its types from.
   `@Autowired`. `allWarningsAsErrors` is on; a warning is a build failure.
 - **Flyway owns the schema.** `ddl-auto: validate`, never `update` or `create`. An applied
   migration is immutable. No H2 anywhere — tests run on the same Postgres version as production.
-- **Controllers return objects, never `ResponseEntity`.** Status comes from `@ResponseStatus`.
-  The advice returns a plain `ProblemDetail`, which Spring already uses to set the status, so
-  `ResponseEntity` appears nowhere in the codebase.
+- **Controllers return objects.** Status comes from `@ResponseStatus`; the advice returns a plain
+  `ProblemDetail`, which Spring already uses to set the status. The *one* exception: when a
+  response header is part of the contract — a 201 owes a `Location` — return `ResponseEntity`,
+  because faking it with an injected `HttpServletResponse` is worse. Never for a status alone,
+  and never for an error.
 - **Every error is an RFC 9457 `application/problem+json` response that names what was wrong.**
   One `GlobalExceptionHandler`, a stable `type` URN per error, a `traceId` on every response, and
   an `errors` array with a JSON Pointer per offending field. No framework default may escape.
@@ -31,8 +33,9 @@ generates its types from.
   against the same traceId. No SQL, class names or stack traces in a response, ever.
 - **Typed configuration only.** `@ConfigurationProperties` with constructor binding and
   `@Validated`. No `@Value`. Bad config fails startup, not the first request.
-- **Tests ship with the code**, unit *and* integration. Coverage is gated at 90% line / 80%
-  branch.
+- **Tests ship with the code**, unit *and* integration. Coverage is gated — 80% line / 75% branch
+  overall, plus 75% line **per package** so no layer free-rides on another's score. The numbers are
+  a floor, not a target (`references/testing.md`).
 - **Every change leaves this green:**
   ```sh
   ./gradlew check        # ktlintCheck + detekt + test + koverVerify
@@ -48,7 +51,7 @@ generates its types from.
 | `dto/` | Request/response types + mapping extensions | Immutable `data class`, Jakarta validation, Swagger annotations |
 | `model/` | The domain | Plain immutable classes, `val` only, **no annotations from JPA, Jackson or Swagger** |
 | `repository/` | `@Entity` classes **and** `JpaRepository` interfaces | The only package that may know Hibernate exists |
-| `error/` | `ErrorCode`, the exception tree, `GlobalExceptionHandler`, `ProblemDetailFactory` | The single place an exception becomes a response |
+| `error/` | The exception tree, `GlobalExceptionHandler`, `ProblemDetailFactory`, `ProblemCodes` | The single place an exception becomes a response |
 | `service/` | Business logic | Owns transactions; the only layer that may throw a `BusinessException` |
 
 Flow: `repository` (entity) → `service` maps to `model` → `controller` maps to `dto`. Entities
@@ -63,18 +66,24 @@ top-level feature package, and never a `util/` dumping ground.
 
 ```json
 {
-  "type": "urn:problem:invoices:validation-failed",
-  "title": "Request validation failed",
-  "status": 400,
-  "detail": "2 fields are invalid: amountCents, customer.email",
-  "instance": "/api/v1/invoices",
-  "timestamp": "2026-10-23T09:15:00Z",
+  "type": "urn:problem:invoices:unprocessable-entity",
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "detail": "Invoice 42 is PAID and cannot be paid again",
+  "instance": "/api/v1/invoices/42/payment",
+  "timestamp": "2026-10-24T09:15:00Z",
   "traceId": "4be0baf6ee174255",
-  "errors": [
-    { "pointer": "#/amountCents",   "field": "amountCents",   "code": "Positive", "message": "must be greater than 0" },
-    { "pointer": "#/customer/email", "field": "customer.email", "code": "NotBlank", "message": "must not be blank" }
-  ]
+  "details": { "reason": "not-payable", "invoiceId": "42", "status": "PAID" }
 }
+```
+
+`details` is the exception's own map, serialised as-is. A framework validation failure instead
+produces `errors`, an array with one entry per offending field:
+
+```json
+"errors": [
+  { "pointer": "#/amountCents", "field": "amountCents", "code": "Positive", "message": "must be greater than 0" }
+]
 ```
 
 | Throw | Status | When |
@@ -85,13 +94,40 @@ top-level feature package, and never a `util/` dumping ground.
 | `UnprocessableEntityException` | 422 | Well formed, resource exists, a business rule refuses it |
 | `SystemException` | 5xx | This service or a dependency failed; never the caller's fault |
 
-Each subclass asserts in its `init` that the `ErrorCode` carries the matching status, so a
-mismatch fails at the throw site. Services throw; controllers never catch.
+Every exception takes **a message and an optional `Map<String, Any>`**, and nothing else:
+
+```kotlin
+throw NotFoundException(
+    "Invoice $id was not found",
+    mapOf("resource" to "invoice", "invoiceId" to id),
+)
+```
+
+The message becomes `detail` (prose, for a person); the map becomes `details` on the response
+(structured, for a client). The status is a property of the type, so a throw site cannot get it
+wrong, and there is no error-code enum to edit.
+
+The consequence to design around: `type` is derived from the status, so it names a *category* —
+two different 404s look identical at that level. **Anything a client needs to branch on belongs in
+the map**, conventionally a `reason` key. Put a `reason` in whenever more than one rule can produce
+the same status.
+
+Two rules for the map, neither compiler-enforced: **scalars only** (never an entity or anything
+holding a lazy association — it is serialised on the error path, where a second failure is worst),
+and **nothing secret**. Assume it lands in a log aggregator the caller does not control.
+
+A **5xx is the exception**: its message *and* its map are logged, never returned. A 4xx describes
+the caller's own request back to them; a 5xx describes this service's internals.
+
+Services throw; controllers never catch.
 
 "Validation failed" alone is not an acceptable `detail`. An error names the field: a missing body
-field, an unknown property, a wrong type, a bad query parameter or header each come back with a
-pointer and a stable `code`. A rejected **value** is never echoed — request bodies carry personal
-data and problem responses get logged downstream.
+field, a wrong type, a bad query parameter or header each come back with a pointer and a stable
+`code`. A rejected **value** is never echoed — request bodies carry personal data and problem
+responses get logged downstream.
+
+Unknown properties are **ignored**, not rejected: a caller sending a field this version does not
+know must not get a 400, or the two services can no longer be released in either order.
 
 Errors raised **before** the dispatcher cannot reach an `@ExceptionHandler`. Two places cover
 them, and both are easy to forget: the security entry points (`auth.md`) and an `ErrorController`
@@ -123,9 +159,10 @@ the entity in the same commit; `ddl-auto: validate` and `SchemaValidationIT` cat
 
 ## Definition of done
 
-- [ ] `./gradlew check` green: ktlint, detekt, tests, 90% line / 80% branch coverage.
+- [ ] `./gradlew check` green: ktlint, detekt, tests, coverage gates.
 - [ ] Every new error path returns problem+json with a stable `type` and names the offending field.
-- [ ] No entity outside `repository`/`service`; no dto inside `service`; no `ResponseEntity` anywhere.
+- [ ] No entity outside `repository`/`service`; no dto inside `service`; no `ResponseEntity`
+      except where a response header is the contract.
 - [ ] Endpoint documented, error responses included; `contracts/api.yaml` regenerated and committed.
 - [ ] New config is typed, validated and documented in `application.yaml`.
 - [ ] Migration is additive, and the entity matches it.
@@ -144,7 +181,7 @@ the entity in the same commit; `ddl-auto: validate` and `SchemaValidationIT` cat
 | `references/testing.md` | Writing tests, Testcontainers, WireMock, coverage gates |
 | `references/tooling.md` | Gradle setup, Boot 4 renames, ktlint/detekt/Kover, CI, local run |
 
-**`assets/example/` is a complete, verified reference service** — 124 tests, `./gradlew check`
+**`assets/example/` is a complete, verified reference service** — 121 tests, `./gradlew check`
 green, run locally against Docker Compose. Copy from it rather than reassembling these patterns
 from prose; `assets/example/README.md` maps each file to the pattern it demonstrates and lists the
 traps that cost real time while getting it green.

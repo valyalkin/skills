@@ -61,8 +61,9 @@ Boot 4.1 ships **Jackson 3**: the package is `tools.jackson.*`, not `com.fasterx
 the Kotlin module is `tools.jackson.module:jackson-module-kotlin`. Four differences that matter
 here:
 
-- `FAIL_ON_UNKNOWN_PROPERTIES` is **disabled by default**. Enable it (`JacksonConfig`) or a
-  misspelled field is silently dropped.
+- `FAIL_ON_UNKNOWN_PROPERTIES` is **disabled by default**, and `JacksonConfig` keeps it that way
+  on purpose — a tolerant reader lets a client and this service be released in either order
+  (`errors.md`). Set it explicitly either way, so the choice is visible rather than inherited.
 - Date features moved to `tools.jackson.databind.cfg.DateTimeFeature`.
 - The path on a failure is `JacksonException.path`, whose entries expose `propertyName` (not
   `fieldName`) and `index`.
@@ -107,7 +108,8 @@ runs, and the only thing anyone needs to remember.
   comment saying why. Formatting is disabled there because ktlint owns it; `SpreadOperator` is off
   because it fires on `runApplication<Application>(*args)`; `UnusedParameter` is ignored on
   `@ExceptionHandler` methods, whose signature is the framework's contract.
-- **Kover** gates 90% line / 80% branch (`testing.md`).
+- **Kover** gates 80% line / 75% branch overall plus 75% line per package, as a floor rather than
+  a target (`testing.md`).
 
 Suppress a rule at the site with a reason, or change it in `detekt.yml` with a comment. A rule
 disabled silently is a rule nobody can reinstate.

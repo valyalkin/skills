@@ -1,5 +1,6 @@
 package com.example.invoices.controller
 
+import com.example.invoices.dto.InvoiceResponse
 import com.example.invoices.model.InvoiceStatus
 import com.example.invoices.repository.InvoiceEntity
 import com.example.invoices.support.AbstractIntegrationTest
@@ -43,6 +44,10 @@ class InvoiceControllerIT : AbstractIntegrationTest() {
             .exchange()
             .expectStatus()
             .isCreated()
+            // A 201 owes the caller a Location, which is the whole reason this one endpoint
+            // returns ResponseEntity instead of the response object.
+            .expectHeader()
+            .value(HttpHeaders.LOCATION) { assertThat(it).matches("/api/v1/invoices/[0-9a-f-]{36}") }
             .expectBody()
             .jsonPath("$.status")
             .isEqualTo("PENDING")
@@ -119,6 +124,70 @@ class InvoiceControllerIT : AbstractIntegrationTest() {
             .isEqualTo("PAID")
 
         assertThat(invoices.findById(saved.id)).get().extracting { it.status }.isEqualTo(InvoiceStatus.PAID)
+    }
+
+    @Test
+    fun `the Location of a created invoice resolves to it`() {
+        val location =
+            client
+                .post()
+                .uri("/api/v1/invoices")
+                .header(HttpHeaders.AUTHORIZATION, bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("""{"customerId":"$customerId","amountCents":2500}""")
+                .exchange()
+                .expectStatus()
+                .isCreated()
+                .returnResult(InvoiceResponse::class.java)
+                .responseHeaders
+                .location
+
+        requireNotNull(location) { "a 201 must carry a Location header" }
+
+        client
+            .get()
+            .uri(location.toString())
+            .header(HttpHeaders.AUTHORIZATION, bearer())
+            .exchange()
+            .expectStatus()
+            .isOk()
+    }
+
+    @Test
+    fun `cancel returns 204 with no body and removes the invoice`() {
+        val saved = seed()
+
+        client
+            .delete()
+            .uri("/api/v1/invoices/{id}", saved.id)
+            .header(HttpHeaders.AUTHORIZATION, bearer())
+            .exchange()
+            .expectStatus()
+            .isNoContent()
+            .expectBody()
+            .isEmpty()
+
+        assertThat(invoices.findById(saved.id)).isEmpty()
+    }
+
+    @Test
+    fun `a paid invoice cannot be cancelled`() {
+        val paid = seed(status = InvoiceStatus.PAID)
+
+        client
+            .delete()
+            .uri("/api/v1/invoices/{id}", paid.id)
+            .header(HttpHeaders.AUTHORIZATION, bearer())
+            .exchange()
+            .expectStatus()
+            .isEqualTo(422)
+            .expectBody()
+            .jsonPath("$.type")
+            .isEqualTo("urn:problem:invoices:unprocessable-entity")
+            .jsonPath("$.details.reason")
+            .isEqualTo("already-paid")
+
+        assertThat(invoices.findById(paid.id)).isPresent()
     }
 
     @Test

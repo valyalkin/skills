@@ -31,7 +31,7 @@ class ProblemErrorController(
     @RequestMapping("\${server.error.path:\${error.path:/error}}")
     fun handleError(request: HttpServletRequest): ProblemDetail {
         val status = statusOf(request)
-        val errorCode = errorCodeFor(status)
+        val code = codeFor(status)
         if (status.is5xxServerError) {
             // Nothing reached a handler, so log the attributes to keep the traceId useful.
             val attributes =
@@ -46,9 +46,9 @@ class ProblemErrorController(
                 RequestId.of(request),
                 attributes["error"],
             )
-            return problems.createServerError(errorCode, request, status)
+            return problems.serverError(status, code, request)
         }
-        return problems.create(errorCode, errorCode.title, request, status = status)
+        return problems.create(status, code, titleFor(status), request)
     }
 
     /**
@@ -71,14 +71,16 @@ class ProblemErrorController(
      * CONTENT_TOO_LARGE), and `HttpStatus.resolve` does not promise which one it returns. An
      * identity comparison against the wrong alias silently falls through to the else branch.
      */
-    private fun errorCodeFor(status: HttpStatusCode): ErrorCode =
+    private fun codeFor(status: HttpStatusCode): String =
         when (status.value()) {
-            HttpStatus.NOT_FOUND.value() -> ErrorCode.ENDPOINT_NOT_FOUND
-            HttpStatus.UNAUTHORIZED.value() -> ErrorCode.UNAUTHENTICATED
-            HttpStatus.FORBIDDEN.value() -> ErrorCode.ACCESS_DENIED
-            HttpStatus.METHOD_NOT_ALLOWED.value() -> ErrorCode.METHOD_NOT_ALLOWED
-            HttpStatus.UNSUPPORTED_MEDIA_TYPE.value() -> ErrorCode.UNSUPPORTED_MEDIA_TYPE
-            HttpStatus.PAYLOAD_TOO_LARGE.value() -> ErrorCode.PAYLOAD_TOO_LARGE
-            else -> if (status.is4xxClientError) ErrorCode.MALFORMED_REQUEST else ErrorCode.INTERNAL_ERROR
+            HttpStatus.NOT_FOUND.value() -> ProblemCodes.ENDPOINT_NOT_FOUND
+            HttpStatus.UNAUTHORIZED.value() -> ProblemCodes.UNAUTHENTICATED
+            HttpStatus.FORBIDDEN.value() -> ProblemCodes.ACCESS_DENIED
+            HttpStatus.METHOD_NOT_ALLOWED.value() -> ProblemCodes.METHOD_NOT_ALLOWED
+            HttpStatus.UNSUPPORTED_MEDIA_TYPE.value() -> ProblemCodes.UNSUPPORTED_MEDIA_TYPE
+            HttpStatus.PAYLOAD_TOO_LARGE.value() -> ProblemCodes.PAYLOAD_TOO_LARGE
+            else -> if (status.is4xxClientError) ProblemCodes.MALFORMED_REQUEST else ProblemCodes.INTERNAL_ERROR
         }
+
+    private fun titleFor(status: HttpStatusCode): String = HttpStatus.resolve(status.value())?.reasonPhrase ?: "Error"
 }

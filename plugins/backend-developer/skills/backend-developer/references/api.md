@@ -14,7 +14,9 @@ class InvoiceController(private val invoices: InvoiceService) {
     @ApiResponse(responseCode = "201", description = "The invoice was created")
     @ApiResponse(
         responseCode = "409",
-        description = "A pending invoice already exists (type: urn:problem:invoices:duplicate-invoice)",
+        description =
+            "A pending invoice already exists " +
+                "(type: urn:problem:invoices:conflict, details.reason: pending-invoice-exists)",
         content = [Content(mediaType = PROBLEM_JSON, schema = Schema(implementation = ProblemDetail::class))],
     )
     fun create(@Valid @RequestBody request: CreateInvoiceRequest): InvoiceResponse =
@@ -22,17 +24,33 @@ class InvoiceController(private val invoices: InvoiceService) {
 }
 ```
 
-No `ResponseEntity`. The status lives in `@ResponseStatus`, where it is visible in the signature
-and in the generated document instead of buried in a builder call. For the rare dynamic case
-(`200` versus `304`), write two endpoints or set the status on the injected `HttpServletResponse` —
-not a `ResponseEntity`.
+The status lives in `@ResponseStatus`, where it is visible in the signature and in the generated
+document instead of buried in a builder call.
 
 | Outcome | How |
 | --- | --- |
 | 200 with a body | Return the dto |
-| 201 | `@ResponseStatus(CREATED)`, return the dto |
+| 201 | **`ResponseEntity.created(location).body(dto)`** — see below |
 | 204 | `@ResponseStatus(NO_CONTENT)`, return `Unit` |
 | 4xx/5xx | **Throw.** The advice renders it |
+
+### The one place `ResponseEntity` is right
+
+A 201 owes the caller a `Location` header, and `@ResponseStatus` cannot set one:
+
+```kotlin
+@PostMapping(consumes = [MediaType.APPLICATION_JSON_VALUE])
+fun create(@Valid @RequestBody request: CreateInvoiceRequest): ResponseEntity<InvoiceResponse> {
+    val invoice = invoices.create(request.toCommand()).toResponse()
+    return ResponseEntity.created(URI.create("$BASE_PATH/${invoice.id}")).body(invoice)
+}
+```
+
+**A response header being part of the contract is the only reason to reach for `ResponseEntity`** —
+`Location` on a 201, `Retry-After` on a 202 or 503, an `ETag`. The alternative, injecting
+`HttpServletResponse` to poke a header in, is uglier than the thing the rule was protecting
+against. Never use it for a status alone, and never to represent an error: that is the advice's
+job. For a dynamic status (`200` versus `304`), prefer two endpoints.
 
 A controller contains no rules, no transactions, no entity and no `try`/`catch`. Three lines is a
 healthy length: map the request, call the service, map the result.

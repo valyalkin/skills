@@ -1,7 +1,6 @@
 package com.example.invoices.service
 
 import com.example.invoices.error.DuplicateException
-import com.example.invoices.error.ErrorCode
 import com.example.invoices.error.NotFoundException
 import com.example.invoices.error.UnprocessableEntityException
 import com.example.invoices.model.Invoice
@@ -36,7 +35,7 @@ class InvoiceService(
     @PreAuthorize("hasAuthority('SCOPE_invoices:read')")
     fun get(id: UUID): Invoice =
         invoices.findByIdOrNull(id)?.toModel()
-            ?: throw NotFoundException(ErrorCode.INVOICE_NOT_FOUND, "Invoice $id was not found")
+            ?: throw notFound(id)
 
     @PreAuthorize("hasAuthority('SCOPE_invoices:read')")
     fun list(
@@ -62,8 +61,12 @@ class InvoiceService(
             )
         ) {
             throw DuplicateException(
-                ErrorCode.DUPLICATE_INVOICE,
                 "Customer ${command.customerId} already has a pending invoice for ${command.amountCents}",
+                mapOf(
+                    "reason" to "pending-invoice-exists",
+                    "customerId" to command.customerId,
+                    "amountCents" to command.amountCents,
+                ),
             )
         }
 
@@ -82,8 +85,12 @@ class InvoiceService(
             // The check above races: two concurrent requests both pass it and the partial unique
             // index decides. The loser gets the same 409 as if it had lost the check.
             throw DuplicateException(
-                ErrorCode.DUPLICATE_INVOICE,
                 "Customer ${command.customerId} already has a pending invoice for ${command.amountCents}",
+                mapOf(
+                    "reason" to "pending-invoice-exists",
+                    "customerId" to command.customerId,
+                    "amountCents" to command.amountCents,
+                ),
                 exception,
             )
         }
@@ -91,16 +98,35 @@ class InvoiceService(
 
     @PreAuthorize("hasAuthority('SCOPE_invoices:write')")
     @Transactional
+    fun cancel(id: UUID) {
+        val entity =
+            invoices.findByIdOrNull(id)
+                ?: throw notFound(id)
+
+        if (entity.status == InvoiceStatus.PAID) {
+            throw UnprocessableEntityException(
+                "Invoice $id is already paid and cannot be cancelled",
+                // Two rules produce a 422 on this resource and the type says only
+                // "unprocessable-entity", so the discriminator goes here.
+                mapOf("reason" to "already-paid", "invoiceId" to id, "status" to entity.status),
+            )
+        }
+
+        invoices.delete(entity)
+    }
+
+    @PreAuthorize("hasAuthority('SCOPE_invoices:write')")
+    @Transactional
     fun pay(id: UUID): Invoice {
         val entity =
             invoices.findByIdOrNull(id)
-                ?: throw NotFoundException(ErrorCode.INVOICE_NOT_FOUND, "Invoice $id was not found")
+                ?: throw notFound(id)
 
         if (!entity.toModel().payable) {
             // Understood, well formed, and refused: 422, not 400.
             throw UnprocessableEntityException(
-                ErrorCode.INVOICE_NOT_PAYABLE,
                 "Invoice $id is ${entity.status} and cannot be paid again",
+                mapOf("reason" to "not-payable", "invoiceId" to id, "status" to entity.status),
             )
         }
 
@@ -109,6 +135,18 @@ class InvoiceService(
         return invoices.save(entity).toModel()
     }
 }
+
+/**
+ * Raised from three places, so the message and the details stay in one.
+ *
+ * The keys are API surface in the same way a field name is: a client reads `details.resource` and
+ * `details.invoiceId`, so renaming one breaks it.
+ */
+private fun notFound(id: UUID) =
+    NotFoundException(
+        "Invoice $id was not found",
+        mapOf("resource" to "invoice", "invoiceId" to id),
+    )
 
 /** What the service needs in order to create an invoice - a model-level input, never a DTO. */
 data class CreateInvoice(

@@ -26,8 +26,8 @@ class InvoiceServiceTest {
 
         assertThatThrownBy { service.pay(invoiceId) }
             .isInstanceOf(UnprocessableEntityException::class.java)
-            .extracting { (it as UnprocessableEntityException).errorCode }
-            .isEqualTo(ErrorCode.INVOICE_NOT_PAYABLE)
+            .extracting { (it as UnprocessableEntityException).details }
+            .isEqualTo(mapOf("reason" to "not-payable", "invoiceId" to invoiceId, "status" to PAID))
 
         verify(exactly = 0) { paymentGateway.charge(any(), any()) }
     }
@@ -37,8 +37,8 @@ class InvoiceServiceTest {
 - **AssertJ throughout**: `assertThat`, `assertThatThrownBy(...).isInstanceOf(...)`,
   `singleElement()`, `satisfies { }`, `containsExactlyInAnyOrder`. One assertion style across the
   codebase.
-- Assert the **error code**, not just the exception type — that is what the status and the client's
-  `type` URN are derived from.
+- Assert the **details map**, not just the exception type. The type only tells a client the status
+  category; the map is what it branches on, so the map is the part worth pinning.
 - `verify(exactly = 0)` is as valuable as the happy path: it proves the gateway was not charged and
   nothing was saved when a rule refused.
 - Inject `Clock`; never assert "roughly now".
@@ -100,7 +100,7 @@ Mock at the **network** boundary, not by stubbing your own client class: WireMoc
 | Test | Asserts |
 | --- | --- |
 | `<Thing>ControllerIT` | Happy paths, persistence, pagination, the correlation header |
-| `GlobalExceptionHandlerIT` | **One request per error shape** — status, `type`, `traceId`, pointers, and that nothing leaked |
+| `GlobalExceptionHandlerIT` | **One request per error shape** — status, `type`, `traceId`, pointers, `details` on a 4xx and its *absence* on a 5xx, that nothing leaked, and that an unknown property is accepted |
 | `SecurityIT` | No/expired/wrong-audience/wrong-issuer/garbage token, insufficient scope, public paths |
 | `SchemaValidationIT` | Flyway history, columns, indexes, constraints — the entity matches the migration |
 | `OpenApiExportIT` | Exports `contracts/api.yaml`; fails if an endpoint lacks its error responses |
@@ -110,7 +110,28 @@ For a repository-only question, `@DataJpaTest` against the same Testcontainers P
 
 ## Coverage
 
-Kover, gated in `check`: **90% line, 80% branch**. The example sits at ~97% / ~82%.
+Kover, gated in `check`, as **two** rules rather than one global number:
+
+| Rule | Bound |
+| --- | --- |
+| The service as a whole | 80% line, 75% branch |
+| Every package | 75% line |
+
+The example sits at 96.7% line / 80.5% branch, with no package below 95%.
+
+Why two: a single project-wide percentage is the easy thing to set and the easy thing to satisfy by
+testing getters, and it hides the case that actually matters — an overall 90% while one whole new
+class sits at zero. The per-package rule catches a layer that free-rides on the others' score.
+(Kover 0.9 has no per-rule class filter, and `groupBy = PACKAGE` expresses the intent better than
+one would anyway.)
+
+**The numbers are a floor, not a target.** Coverage tells you which branches no test executed; it
+cannot tell you whether the assertions are worth anything — a test that calls a method and asserts
+nothing counts the same as one that pins the behaviour. Raising the bound is the least effective
+way to improve a suite. Where it genuinely matters, **mutation testing** (Pitest over `service` and
+`error`) measures whether the tests actually detect an injected defect; that is the upgrade worth
+making before touching these numbers. It is not wired into the example — it slows the build enough
+to deserve a deliberate decision.
 
 The exclusion list is short and stated honestly:
 
@@ -127,8 +148,8 @@ classes(
 
 Kotlin generates `copy`, `equals`, `hashCode` and `componentN` on every data class. Counting those
 synthetic members pads the numerator with code nobody wrote and nobody can meaningfully test, which
-is how a 90% gate gets gamed into meaninglessness. Excluding them makes the number mean "the logic
-is covered". Everything with a branch in it — services, the handler, the extractor, the error
+is how a coverage gate gets gamed into meaninglessness. Excluding them makes the number mean "the
+logic is covered". Everything with a branch in it — services, the handler, the extractor, the error
 controller — stays in.
 
 Chase the gate by writing tests that assert behaviour. If a branch is unreachable, delete it.
