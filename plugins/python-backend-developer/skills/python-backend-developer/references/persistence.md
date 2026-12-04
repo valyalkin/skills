@@ -91,11 +91,52 @@ class UnitOfWork:
   leaving the block rolls back anything uncommitted. **Nothing commits implicitly.**
 - **The service commits.** It owns the boundary as `@Transactional` does in Kotlin, without
   importing SQLAlchemy. Reads never commit.
-- **Never hold a transaction across an outbound call.** `pay` reads, calls `release()`, charges
-  the gateway, then updates and commits. A slow upstream would otherwise pin a pooled connection
-  for its whole duration. `release()` discards unflushed writes, so call it before writing.
+- **Never hold a transaction across an outbound call.** A slow upstream would otherwise pin a
+  pooled connection for its whole duration. `release()` discards unflushed writes, so call it
+  before writing. Releasing is about the pool only. It does nothing to stop the call happening
+  twice; for that, see the next section.
 - Pagination: `PageRequest(page, size)` in, `Page[T]` out, ordered by a unique tie-breaker
   (`created_at DESC, id`) so pages are stable.
+
+## Outbound side effects: claim, call, confirm
+
+An outbound call that changes something outside this service (a charge, an email, a refund, a
+message to another service's write API) must happen **at most once per business operation**.
+Optimistic locking alone does not give you that. A version check that runs *after* the call only
+decides which request gets the 409, and by then the side effect has already happened twice.
+
+Every such operation must be correct in these three scenarios, and each one needs a test:
+
+| Scenario | What must hold |
+| --- | --- |
+| Two requests for the same operation run at the same time | The upstream sees **one** call. The loser gets 409 (or the winner's result) and causes no side effect |
+| The operation races a conflicting one (pay vs. cancel, refund vs. delete) | The side effect never lands on a resource the other operation removed or changed. Whichever loses the claim fails **before** calling out |
+| The call succeeds, then the local update or commit fails (stale row, DB blip, pod killed) | A retry does not repeat the side effect, and the record does not stay in a state that invites one |
+
+The required shape:
+
+1. **Claim.** Move the resource into an in-progress state (`PENDING → PAYING`) with the
+   one-statement optimistic update, and **commit** that before calling out. Only the request
+   whose claim succeeds goes on. A conflicting operation must refuse a resource in the
+   in-progress state.
+2. **Call with an idempotency key.** Send the upstream a key that is stable for the business
+   operation, such as the resource id or a key stored on the row at claim time, never a fresh
+   UUID per attempt (the `Idempotency-Key` header, or whatever the upstream's API names it). A
+   retry after a crash then returns the original result instead of acting again. If the
+   upstream has no idempotency support, write that down in the client's docstring and add a
+   reconciliation path (look the operation up by your reference before you retry).
+3. **Confirm.** Record the outcome (`PAYING → PAID`, store the upstream's reference) and commit.
+   On a definite refusal from the upstream, move the resource back or to a failed state. On an
+   ambiguous failure (timeout, 5xx), **leave it in progress**. The retry with the same key
+   settles it. Never put it back to the state that allows a fresh call.
+
+`release()` still goes between the claim's commit and the call, so the connection is not held
+while waiting on the upstream.
+
+> **The example does not do this yet.** `InvoiceService.pay` in `assets/example` reads, releases,
+> charges, then runs the version check, and sends no idempotency key. It shows how to return the
+> connection to the pool during the call, and nothing more. Do not copy its ordering. New
+> code follows the claim/call/confirm shape above.
 
 ## Optimistic locking: one statement
 

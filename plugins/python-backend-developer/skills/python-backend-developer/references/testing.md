@@ -147,7 +147,25 @@ assert json.loads(charge.body) == {"invoiceId": ..., "amountCents": 2500}
 
 Cover each upstream failure: an error status, `fixed_delay_milliseconds` beyond the read timeout,
 `Fault.CONNECTION_RESET_BY_PEER`, and a 200 with an unexpected body. Each must be a 503 problem
-with no details, and must leave the data unchanged.
+with no details. A read-only call must leave the data unchanged. For a call with a side effect,
+a definite refusal (a 4xx) moves the resource back or to a failed state. An ambiguous failure
+(timeout, reset, 5xx, unreadable 200) leaves it **in progress**, because the upstream may have
+acted (see `persistence.md`, "Outbound side effects").
+
+### Side effects happen once
+
+Every outbound call with a side effect gets these integration tests. Each one asserts
+`len(await wiremock.find(...)) == 1` and that every request carried the same idempotency key:
+
+- **Concurrent duplicates.** Fire the same operation twice with `asyncio.gather`, with a
+  `fixed_delay_milliseconds` on the stub so the two overlap. One upstream call goes out; the
+  other request gets 409 (or the winner's result).
+- **A racing conflicting operation.** Run the operation alongside the one that conflicts with
+  it (pay with cancel). Whichever loses fails before calling out, and no side effect lands on
+  a removed or changed resource.
+- **The call succeeds, the local write fails.** Stub success, make the confirm step fail (an
+  `app.dependency_overrides` seam or a concurrent version bump), then retry. The retry sends the
+  **same** idempotency key, and the resource never goes back to a state that allows a fresh call.
 
 ### Docker Desktop on macOS
 

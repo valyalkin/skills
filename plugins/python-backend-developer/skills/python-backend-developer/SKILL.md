@@ -42,6 +42,12 @@ either. The frontend is a separate service; this one owns data, rules and the co
   shape may escape — not `{"detail": ...}`, not a 422 validation list, not a plain-text 413.
 - **A 5xx never describes itself.** Fixed safe detail to the client; message, details and
   traceback logged at ERROR against the same traceId.
+- **An outbound side effect happens at most once.** A charge, refund, email or remote write is
+  **claimed** first: the resource moves to an in-progress state, committed under the optimistic
+  lock, before the call. The call carries an **idempotency key** that is stable for the
+  operation, and the outcome is **confirmed** afterwards. A version check after the call is
+  not enough. It has to survive two concurrent requests, a conflicting operation racing it,
+  and a call that succeeds before the local commit fails. See `references/persistence.md`.
 - **A database only when the service owns data.** Many services don't: gateways, aggregators,
   webhook receivers. Then there is no `repository/`, no migrations, no Postgres container — see
   `references/without-database.md`. When there is one, **Alembic owns the schema**: never
@@ -168,6 +174,8 @@ Steps 1, 2 and 4 apply only to a service with a database; without one, start at 
    `IntegrityError` into a repository error.
 5. **Service** in `service/<feature>/`: the rules, the right `BusinessException` subclass per refusal, `await
    self._uow.commit()` after writing, `await self._uow.release()` before a slow outbound call.
+   An outbound call with a side effect follows the order claim (commit), call with an
+   idempotency key, confirm (commit). It never runs as read, call, then version-check.
 6. **Wire models** in `model/api/`: `ApiModel`, `Field(...)` constraints and descriptions,
    `to_command()` / `from_model()`.
 7. **Providers** in `controller/<feature>/dependencies.py`: the service, built from injected
@@ -179,7 +187,9 @@ Steps 1, 2 and 4 apply only to a service with a database; without one, start at 
 9. **Tests**: service unit tests with an autospec'd repository (no DB); an integration test per
    outcome through `httpx.ASGITransport` against testcontainers Postgres, every outbound call
    stubbed in WireMock; a 403 case for a token without the scope; a new error shape gets a case
-   in the error-contract test.
+   in the error-contract test. An outbound side effect gets three more: concurrent duplicates,
+   a racing conflicting operation, and a failure after the call succeeds. Each one asserts
+   WireMock's request count and the idempotency key.
 10. `make check`, then commit the regenerated `contracts/api.yaml`.
 
 ## Definition of done
@@ -193,6 +203,9 @@ Steps 1, 2 and 4 apply only to a service with a database; without one, start at 
 - [ ] No `sqlalchemy` import outside `repository/`; no entity outside it; no request model in `service/`.
 - [ ] Endpoint documents each error response; `contracts/api.yaml` regenerated and committed.
 - [ ] New config is a typed field in the right `config/` file (a new concern gets a new file), validated, no hidden default.
+- [ ] Every outbound side effect is claimed before the call, sent with a stable idempotency key,
+      and confirmed after it. Tests prove one upstream call under concurrency, under a racing
+      conflicting operation, and when the local commit fails after the call.
 - [ ] With a database: the migration is additive and `alembic check` (run by the tests) is clean.
 - [ ] New dependencies added with `uv add` (runtime vs `--dev` chosen deliberately: dev ones never
       reach the image), and `uv.lock` committed.

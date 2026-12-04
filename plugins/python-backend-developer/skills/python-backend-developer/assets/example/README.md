@@ -50,7 +50,7 @@ Requires uv 0.13 or newer (it provisions Python 3.15) and Docker. Replace the in
 | `src/model/domain/invoice.py`, `page.py`, `principal.py` | Frozen domain models, no aliases, no SQLAlchemy |
 | `src/model/api/*` | The wire contract: `ApiModel` (camelCase, ignore unknown, frozen), requests, responses, problem |
 | `src/error/exceptions.py` | `BusinessException` (400) + 404/409/422 subclasses, `SystemException` (5xx), and the typed `Details` mapping — "scalars only" as a mypy error |
-| `src/service/invoice/invoice_service.py` | Rules, the lost-race 409, `reason` keys in details |
+| `src/service/invoice/invoice_service.py` | Rules, the lost-race 409, `reason` keys in details. **Not** a model for outbound side effects: `pay` charges before its version check and sends no idempotency key - follow `references/persistence.md` ("Outbound side effects") instead |
 | `src/service/auth/jwks_client.py` | Auth0's key set over async httpx: lazy, cached, refresh on an unknown `kid` at most once a minute, one fetch for concurrent callers, 503 on failure |
 | `src/service/auth/token_verifier.py` | RS256 pinned; signature, issuer, audience, expiry; claims through pydantic; the caller learns only `token-expired` or `invalid-token` |
 | `src/service/payment_gateway/payment_gateway_client.py` | httpx with explicit timeouts; every upstream failure → `SystemException(503)` |
