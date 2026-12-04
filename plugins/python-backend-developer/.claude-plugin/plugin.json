@@ -1,0 +1,8 @@
+{
+  "name": "python-backend-developer",
+  "description": "Builds async Python FastAPI backends managed with uv: a fixed src/ package layout, pydantic and pydantic-settings everywhere, RFC 9457 problem+json errors from a Business/System exception tree, async SQLAlchemy with Alembic migrations, and mandatory ruff, mypy --strict, testcontainers integration tests and coverage gates",
+  "author": {
+    "name": "Alexander Valyalkin"
+  },
+  "version": "0.1.0"
+}

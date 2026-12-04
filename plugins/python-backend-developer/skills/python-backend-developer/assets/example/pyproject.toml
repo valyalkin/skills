@@ -1,0 +1,178 @@
+[project]
+name = "invoices"
+version = "0.1.0"
+description = "Reference FastAPI service: invoices, RFC 9457 problem details, async SQLAlchemy"
+readme = "README.md"
+requires-python = ">=3.15"
+# Runtime dependencies only. Lower bounds here, exact versions in uv.lock - which is committed.
+# Not uvicorn[standard]: that adds watchfiles, websockets, pyyaml and python-dotenv to the image,
+# none of which production uses. uvicorn picks up uvloop and httptools by itself when installed.
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "fastapi>=0.165.1",
+    "httptools>=0.9.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "pyjwt[crypto]>=2.15.1",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "uvicorn>=0.55.0",
+    "uvloop>=0.23.0; sys_platform != 'win32'",  # no Windows build; uvicorn falls back to asyncio
+]
+
+# Installed by `uv sync` by default, never shipped. testcontainers is here, not in
+# `dependencies`: it starts Postgres and WireMock for the tests and for `scripts/dev.py`.
+[dependency-groups]
+dev = [
+    "asgi-lifespan>=2.1.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pyyaml>=6.0.4",
+    "ruff>=0.17.6",
+    "testcontainers[postgres]>=4.15.0",
+    "types-pyyaml>=6.0.12.20261122",
+    "watchfiles>=1.3.0",
+]
+
+[tool.uv]
+# 0.13 is the first uv that provisions Python 3.15; older ones fail with a clear message.
+required-version = ">=0.13"
+# An application, not a library: nothing is built or installed. src/ is the import root - its
+# layers (config, controller, model, repository, service) are top-level packages - and every tool
+# is pointed at it: pytest `pythonpath`, mypy `mypy_path`, alembic `prepend_sys_path`, the
+# Makefile's PYTHONPATH, uvicorn's `app_dir`.
+package = false
+# FastAPI 0.165's native telemetry calls opentelemetry's get_logger with the pre-1.46 signature;
+# with 1.46 every request fails with a TypeError inside FastAPI. Remove once FastAPI catches up -
+# the error-contract tests fail on the first request if it is still needed.
+constraint-dependencies = ["opentelemetry-api<1.46"]
+
+# ------------------------------------------------------------------------------------------ ruff
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+# ANN is the rule this project leans on hardest: every parameter and every return is annotated,
+# so `mypy --strict` has something to check. Each ignore below carries its reason.
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "SIM", "RET", "PT", "ASYNC", "S", "ANN",
+    "BLE", "FBT", "DTZ", "T20", "ERA", "PL", "RUF", "TRY", "PERF", "FAST",
+]
+ignore = [
+    "PLR0913",  # a request handler or a settings object legitimately has many arguments
+    "TRY003",   # exceptions here *are* messages - that is the contract (see error/exceptions.py)
+    "PLR2004",  # magic values in comparisons: status codes read better as numbers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",     # assert is how pytest asserts
+    "PLR2004",  # literal expected values are the point of a test
+    "S105",     # fixture passwords for throwaway containers
+    "S106",
+]
+"src/controller/**" = [
+    "FAST003",  # path parameters are aliased ({id} -> invoice_id), which this rule cannot see
+]
+"scripts/**" = [
+    "T20",      # a developer script talks to a developer
+    "E402",     # dev.py sets an environment variable before testcontainers is imported
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["config", "controller", "error", "model", "repository", "service", "main", "migrations", "tests", "scripts"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency markers are meant to be called in defaults.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Header"]
+
+# ------------------------------------------------------------------------------------------ mypy
+
+[tool.mypy]
+strict = true
+python_version = "3.15"
+files = ["src", "tests", "scripts"]
+mypy_path = "src"
+explicit_package_bases = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+# `Any` reaching a typed function is how "no random dicts" erodes. Make it visible.
+disallow_any_explicit = false
+disallow_any_unimported = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+# testcontainers ships no complete stubs; the boundary is two small files in tests/support.
+module = ["testcontainers.*", "docker.*"]
+ignore_missing_imports = true
+disallow_any_unimported = false
+
+# ---------------------------------------------------------------------------------------- pytest
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+# One event loop for the whole session: the engine, the app and the containers are session-scoped,
+# and an asyncpg connection is bound to the loop that opened it.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+markers = [
+    "integration: needs Docker (Postgres + WireMock via testcontainers)",
+]
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+    "--cov=src",
+    "--cov-branch",
+    "--cov-report=term-missing:skip-covered",
+    # Read by scripts/coverage_gate.py for the per-package floor.
+    "--cov-report=json:build/coverage.json",
+]
+filterwarnings = [
+    "error",
+    # testcontainers' own internals; nothing this project can act on.
+    "ignore::DeprecationWarning:testcontainers.*",
+    "ignore::DeprecationWarning:docker.*",
+    # FastAPI's telemetry imports a deprecated opentelemetry module; fixed upstream, not here.
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
+
+# -------------------------------------------------------------------------------------- coverage
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+# SQLAlchemy's asyncio layer runs on greenlets. Without this, coverage loses track at the first
+# greenlet switch and reports every line after an awaited query as never executed.
+concurrency = ["greenlet", "thread"]
+omit = [
+    # Exercised by every integration test - the schema they create is what the tests run against -
+    # but through Alembic's own module loading, which coverage does not attribute to these files.
+    "src/migrations/*",
+]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+exclude_also = [
+    # The process entry point (main.run): starting uvicorn is `make serve`'s job, not a test's.
+    "def run\\(\\) -> None:",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@overload",
+    "\\.\\.\\.",
+]

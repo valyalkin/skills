@@ -1,0 +1,8 @@
+# Allow-list: the build needs four things, and nothing else is sent to the daemon.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!alembic.ini
+!src/
+**/__pycache__
