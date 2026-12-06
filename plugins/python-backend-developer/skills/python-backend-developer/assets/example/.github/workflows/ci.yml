@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      # --locked: fail if pyproject.toml and uv.lock disagree, instead of silently re-resolving.
+      - run: uv sync --locked
+      # Docker is already on the runner; testcontainers starts Postgres and WireMock itself.
+      - run: make check
+      - name: The committed OpenAPI contract is current
+        run: git diff --exit-code contracts/
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Builds exactly what ships, so a broken Dockerfile or a dependency that only fails on a
+      # clean --no-dev install is caught here, not at deploy time. Push and scan in your release
+      # workflow, which owns the registry credentials.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,596 @@
+openapi: 3.1.0
+info:
+  title: Invoices
+  version: 1.0.0
+servers:
+- url: /
+  description: This service
+paths:
+  /api/v1/invoices/{id}:
+    get:
+      tags:
+      - Invoices
+      summary: Fetch one invoice
+      operationId: get_invoice
+      security:
+      - auth0:
+        - invoices:read
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          description: The invoice id
+          title: Id
+        description: The invoice id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceResponse'
+        '400':
+          description: The request is invalid; `errors` names each field
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: No bearer token, or one that is not valid (details.reason)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: The token lacks a required scope (details.requiredScopes)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Auth0's signing keys could not be fetched
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: No invoice with that id
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+    delete:
+      tags:
+      - Invoices
+      summary: Cancel an unpaid invoice
+      operationId: cancel_invoice
+      security:
+      - auth0:
+        - invoices:write
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          description: The invoice id
+          title: Id
+        description: The invoice id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: The request is invalid; `errors` names each field
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: No bearer token, or one that is not valid (details.reason)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: The token lacks a required scope (details.requiredScopes)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Auth0's signing keys could not be fetched
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: No invoice with that id
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: 'The invoice is already paid (details.reason: already-paid)'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /api/v1/invoices:
+    get:
+      tags:
+      - Invoices
+      summary: List invoices, newest first
+      operationId: list_invoices
+      security:
+      - auth0:
+        - invoices:read
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/InvoiceStatus'
+          - type: 'null'
+          description: Only invoices in this status
+          title: Status
+        description: Only invoices in this status
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          description: Zero-based page number
+          default: 0
+          title: Page
+        description: Zero-based page number
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Size
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageResponse_InvoiceResponse_'
+        '400':
+          description: The request is invalid; `errors` names each field
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: No bearer token, or one that is not valid (details.reason)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: The token lacks a required scope (details.requiredScopes)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Auth0's signing keys could not be fetched
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+    post:
+      tags:
+      - Invoices
+      summary: Raise an invoice
+      operationId: create_invoice
+      security:
+      - auth0:
+        - invoices:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInvoiceRequest'
+      responses:
+        '201':
+          description: The invoice was created; Location names it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceResponse'
+        '400':
+          description: The request is invalid; `errors` names each field
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: No bearer token, or one that is not valid (details.reason)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: The token lacks a required scope (details.requiredScopes)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Auth0's signing keys could not be fetched
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: 'A pending invoice already exists (details.reason: pending-invoice-exists)'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '415':
+          description: The body is not JSON
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /api/v1/invoices/{id}/payment:
+    post:
+      tags:
+      - Invoices
+      summary: Pay an invoice
+      operationId: pay_invoice
+      security:
+      - auth0:
+        - invoices:write
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          description: The invoice id
+          title: Id
+        description: The invoice id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceResponse'
+        '400':
+          description: The request is invalid; `errors` names each field
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: No bearer token, or one that is not valid (details.reason)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: The token lacks a required scope (details.requiredScopes)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: The payment gateway or Auth0 is unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: No invoice with that id
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: The invoice changed while it was being paid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: 'The invoice is already paid (details.reason: not-payable)'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /health/live:
+    get:
+      tags:
+      - Health
+      summary: 'Liveness: the process is serving requests'
+      operationId: live
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /health/ready:
+    get:
+      tags:
+      - Health
+      summary: 'Readiness: the service can do useful work'
+      operationId: ready
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: The database is unreachable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+components:
+  schemas:
+    CreateInvoiceRequest:
+      properties:
+        customerId:
+          type: string
+          format: uuid
+          title: Customerid
+          description: Customer the invoice is raised against
+          examples:
+          - 6f1c7d4e-0f4a-4f1a-9a8e-2b9d2a3c4d5e
+        amountCents:
+          type: integer
+          maximum: 100000000.0
+          exclusiveMinimum: 0.0
+          title: Amountcents
+          description: Amount in minor units (cents)
+          examples:
+          - 2500
+      type: object
+      required:
+      - customerId
+      - amountCents
+      title: CreateInvoiceRequest
+      description: 'A new invoice for a customer.
+
+
+        Required fields have no default, so an absent one is reported by name with
+        code `Required`.'
+    DetailValue:
+      anyOf:
+      - $ref: '#/components/schemas/Scalar'
+      - items:
+          $ref: '#/components/schemas/Scalar'
+        type: array
+    FieldViolation:
+      properties:
+        pointer:
+          type: string
+          title: Pointer
+          description: RFC 6901 JSON Pointer to the field
+          examples:
+          - '#/amountCents'
+        field:
+          type: string
+          title: Field
+          description: The field's name as the caller sent it
+          examples:
+          - amountCents
+        code:
+          type: string
+          title: Code
+          description: 'Stable, machine-readable rule name: Required, TypeMismatch,
+            Unknown, or the constraint that failed (GreaterThan, LessThanEqual, StringTooShort,
+            ...)'
+          examples:
+          - GreaterThan
+        message:
+          type: string
+          title: Message
+          description: For people; may be reworded
+          examples:
+          - must be > 0
+      type: object
+      required:
+      - pointer
+      - field
+      - code
+      - message
+      title: FieldViolation
+      description: 'One entry of `errors`: which field, which rule, in words a person
+        can read.
+
+
+        There is deliberately **no rejected value**. Request bodies carry personal
+        data and problem
+
+        responses get logged downstream.'
+    Health:
+      properties:
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - status
+      title: Health
+    InvoiceResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        customerId:
+          type: string
+          format: uuid
+          title: Customerid
+        amountCents:
+          type: integer
+          title: Amountcents
+          description: Amount in minor units (cents)
+          examples:
+          - 2500
+        status:
+          $ref: '#/components/schemas/InvoiceStatus'
+        createdAt:
+          type: string
+          format: date-time
+          title: Createdat
+          description: RFC 3339 instant, always UTC
+          examples:
+          - '2026-10-23T09:15:00Z'
+      type: object
+      required:
+      - id
+      - customerId
+      - amountCents
+      - status
+      - createdAt
+      title: InvoiceResponse
+      description: An invoice.
+    InvoiceStatus:
+      type: string
+      enum:
+      - PENDING
+      - PAID
+      title: InvoiceStatus
+    PageResponse_InvoiceResponse_:
+      properties:
+        content:
+          items:
+            $ref: '#/components/schemas/InvoiceResponse'
+          type: array
+          title: Content
+        page:
+          type: integer
+          title: Page
+        size:
+          type: integer
+          title: Size
+        totalElements:
+          type: integer
+          title: Totalelements
+        totalPages:
+          type: integer
+          title: Totalpages
+      type: object
+      required:
+      - content
+      - page
+      - size
+      - totalElements
+      - totalPages
+      title: PageResponse[InvoiceResponse]
+    ProblemDetail:
+      properties:
+        type:
+          type: string
+          title: Type
+          description: 'Always about:blank: branch on status, errors[].code and details.reason'
+          default: about:blank
+        title:
+          type: string
+          title: Title
+          examples:
+          - Not Found
+        status:
+          type: integer
+          title: Status
+          examples:
+          - 404
+        detail:
+          type: string
+          title: Detail
+          examples:
+          - Invoice 6f1c7d4e-0f4a-4f1a-9a8e-2b9d2a3c4d5e was not found
+        instance:
+          type: string
+          title: Instance
+          examples:
+          - /api/v1/invoices/6f1c7d4e-0f4a-4f1a-9a8e-2b9d2a3c4d5e
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        traceId:
+          type: string
+          title: Traceid
+          description: Quote this when reporting a problem
+          examples:
+          - 4be0baf6ee174255
+        errors:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/FieldViolation'
+            type: array
+          - type: 'null'
+          title: Errors
+          description: 'Present on validation failures: one entry per offending field'
+        details:
+          anyOf:
+          - additionalProperties:
+              $ref: '#/components/schemas/DetailValue'
+            type: object
+          - type: 'null'
+          title: Details
+          description: 'Present on 4xx raised by a business rule: what a client can
+            branch on, conventionally including a `reason`'
+      type: object
+      required:
+      - title
+      - status
+      - detail
+      - instance
+      - timestamp
+      - traceId
+      title: ProblemDetail
+      description: application/problem+json, as RFC 9457 defines it plus three extension
+        members.
+    Scalar:
+      anyOf:
+      - type: string
+      - type: integer
+      - type: number
+      - type: boolean
+      - type: string
+        format: uuid
+      - type: string
+        format: date-time
+      - type: string
+        format: date
+      - enum: []
+        title: Enum
+        description: "Create a collection of name/value pairs.\n\nExample enumeration:\n\
+          \n>>> class Color(Enum):\n...     RED = 1\n...     BLUE = 2\n...     GREEN\
+          \ = 3\n\nAccess them by:\n\n- attribute access:\n\n  >>> Color.RED\n  <Color.RED:\
+          \ 1>\n\n- value lookup:\n\n  >>> Color(1)\n  <Color.RED: 1>\n\n- name lookup:\n\
+          \n  >>> Color['RED']\n  <Color.RED: 1>\n\nEnumerations can be iterated over,\
+          \ and know how many members they have:\n\n>>> len(Color)\n3\n\n>>> list(Color)\n\
+          [<Color.RED: 1>, <Color.BLUE: 2>, <Color.GREEN: 3>]\n\nMethods can be added\
+          \ to enumerations, and members can have their own\nattributes -- see the\
+          \ documentation for details."
+  securitySchemes:
+    auth0:
+      type: http
+      description: An Auth0 access token issued for this API's audience
+      scheme: bearer
+      bearerFormat: JWT
